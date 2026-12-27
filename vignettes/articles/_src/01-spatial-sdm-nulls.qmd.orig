@@ -1,0 +1,829 @@
+---
+title: "1. Spatial null models for SDMs, ESMs, and map correlations"
+format: html
+---
+
+::: {.callout-note}
+## Virtual Crete Flora teaching dataset
+All species records (`Creta_orophila`, `crete_target_group`, and the 12-species community) and climate rasters in this guide belong to the **virtual (simulated)** Crete Virtual Flora (not real Cretan endemic plants) draped over 250 m Crete topography (`EPSG:2100`, Greek Grid).
+
+**Crete elevation data**
+
+produced using Copernicus WorldDEM™-90 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved.
+
+The organisations in charge of the Copernicus programme by law or by delegation do not incur any liability for any use of the Copernicus WorldDEM™-90.
+
+GPL-3 covers the package code. The Copernicus licence governs the elevation data and their derivatives. If you grant others the right to distribute the original or modified data or communicate them to the public, you must bind them to Article 6(a)–(d), including the applicable source and liability notices and the prohibition on implying official endorsement.
+:::
+
+A Species Distribution Model (SDM) or Ensemble of Small Models (ESM) can attain a deceptively high AUC or TSS score even when environmental predictors have no biological link to the species. As Fourcade et al. (2018) famously demonstrated using predictors derived from classical paintings, spatially autocorrelated variables paired with clustered occurrence records line up with smooth regional gradients by geometry alone, inflating standard evaluation metrics and masking unreliable climate projections (Beale et al., 2008; Fourcade et al., 2018; Osborne et al., 2022). The exact same mechanism produces tiny naive *p*-values when correlating two smooth macroecological maps such as species richness and rainfall.
+
+## 1. Choosing the right spatial null family
+
+Different spatial null mechanisms preserve different features of your data. In the ESM-verse, `fastnulls` provides the compiled C++17 engines for distance-matched occurrences (`null_distance_matched()`), Moran spectral surrogates (`null_msr()`, `null_msr_test()`), and neutral landscapes (`null_landscape()`), while `fastesm::esm_null_test()` pairs those three `fastnulls` engines with five coordinate-sampling null families (`random`, `shift_rotate`, `torus`, `bias_matched`, and `visited_sites`) inside one shared-fold validation loop:
+
+```{r}
+#| echo: false
+#| results: asis
+tbl_fam <- data.frame(
+  `Null family` = c(
+    "`distance_matched` (`null_distance_matched`)",
+    "`shift_rotate` (`fastesm::esm_null_test`)",
+    "`torus` (`fastesm::esm_null_test`)",
+    "`bias_matched` (`fastesm::esm_null_test`)",
+    "`visited_sites` (`fastesm::esm_null_test`)",
+    "`random` (`fastesm::esm_null_test`)",
+    "`msr` (`null_msr` / `null_msr_test`)",
+    "`nlm_variogram` (`null_landscape`)"
+  ),
+  `What it holds fixed` = c(
+    "Approximate binned pairwise distance distribution inside accessible area M.",
+    "Rigid inter-point constellation via random rotation and shift.",
+    "2D periodic pattern wrapped across a rectangular raster torus.",
+    "Observed survey-effort probability surface (`bias_surface`).",
+    "Exact pool of surveyed target-group sites (`SDMPlay` Type 1).",
+    "Occurrence count inside M only (no spatial or effort structure).",
+    "Observed locations; generates spatially smooth surrogate predictors.",
+    "Observed locations; simulates variogram-matched neutral predictors."
+  ),
+  `Primary methodological credit` = c(
+    "Osborne et al. (2022, `fauxcurrence`) + `rare_endemic`",
+    "Ridder et al. (2024)",
+    "Lotwick & Silverman (1982); Harms et al. (2001)",
+    "Phillips et al. (2009); Barber et al. (2022)",
+    "Guillaumot et al. (2021, `SDMPlay`); Merckx et al. (2011); Phillips et al. (2009)",
+    "Raes & ter Steege (2007); Bohl et al. (2019); Kass et al. (2021, `ENMeval`)",
+    "Wagner & Dray (2015); `adespatial`",
+    "Beale et al. (2008); Fourcade et al. (2018); Sciaini et al. (2018, `NLMR`); Cressie (1985)"
+  ),
+  check.names = FALSE
+)
+cat(paste(knitr::kable(tbl_fam, format = "pipe"), collapse = "\n"), "\n")
+```
+
+## 2. Occurrence-based spatial nulls on Crete (`null_distance_matched()` & paired SDM families)
+
+Virtual *Creta_orophila* has 52 occurrence records concentrated on Lefka Ori, Mt. Psiloritis, and Mt. Dikti. Below we load Crete via `esmverse::crete_load_env(include_relief = TRUE)`, define `occs` visibly, run both variants of `null_distance_matched()` (an approximate binned pairwise-distance divergence minimiser: `variant = "osborne"` matching Osborne et al., 2022 KL greedy search and `variant = "rare_endemic"` with adaptive quantile bins, Jensen-Shannon divergence, and cooled Metropolis proposals), and generate comparable Crete realizations for `shift_rotate`, `torus`, `bias_matched`, and `visited_sites` so you can compare their spatial geometry side by side in tabs.
+
+Here we stop after at most `max_iter = 2500L` proposals (or `patience = 600L` non-improving proposals) so the article renders quickly, and report the achieved initial-to-final divergence explicitly in the summary table; empirical publications should retain the larger defaults (`max_iter = 200000L`, `patience = 10000L`).
+
+```{r}
+library(fastnulls)
+library(esmverse)
+library(fastrelief)
+library(fastesm)
+library(ranger)
+library(terra)
+library(sf)
+
+env <- crete_load_env(include_relief = TRUE)
+cur <- env$current
+data("crete_occurrences", package = "esmverse")
+data("crete_target_group", package = "esmverse")
+data("crete_community_probs", package = "esmverse")
+data("crete_boundary", package = "esmverse")
+
+occs <- subset(crete_occurrences, species == "Creta_orophila")
+crete_mask <- cur[["temp"]]
+
+fx_osborne <- null_distance_matched(
+  coords = occs[, c("x", "y")],
+  mask_raster = crete_mask,
+  variant = "osborne",
+  n_rep = 5L,
+  max_iter = 2500L,
+  patience = 600L,
+  seed = 101L,
+  n_threads = 1L
+)
+
+fx_rare <- null_distance_matched(
+  coords = occs[, c("x", "y")],
+  mask_raster = crete_mask,
+  variant = "rare_endemic",
+  divergence = "jsd",
+  optimizer = "metropolis",
+  n_rep = 5L,
+  max_iter = 2500L,
+  patience = 600L,
+  seed = 102L,
+  n_threads = 1L
+)
+```
+
+Next, we generate effort-matched (`bias_matched`) and surveyed-pool (`visited_sites`) null realizations from `crete_target_group`:
+
+```{r}
+effort_kde <- esm_kde_bias(
+  crete_target_group[, c("x", "y")], cur,
+  bandwidth_m = 12000, method = "grid_fast", n_threads = 1L
+)
+land_cells <- which(!is.na(terra::values(crete_mask)[, 1L]))
+land_xy <- terra::xyFromCell(crete_mask, land_cells)
+effort_w <- terra::values(effort_kde)[land_cells, 1L]
+effort_w[!is.finite(effort_w) | effort_w < 0] <- 0
+
+set.seed(103)
+n_occ <- nrow(occs)
+pts_bias <- as.data.frame(
+  land_xy[sample.int(nrow(land_xy), n_occ, prob = effort_w), ]
+)
+names(pts_bias) <- c("x", "y")
+
+tg_xy <- unique(crete_target_group[, c("x", "y")])
+pts_visited <- tg_xy[sample.int(nrow(tg_xy), n_occ), , drop = FALSE]
+```
+
+Finally, we create one rigid `shift_rotate` draw (Ridder et al., 2024) and one periodic `torus` wrap (Lotwick & Silverman, 1982; Harms et al., 2001) inside Crete's land mask for side-by-side visual comparison:
+
+```{r}
+cx <- mean(occs$x); cy <- mean(occs$y)
+pts_sr <- NULL
+for (try_i in seq_len(400L)) {
+  ang <- stats::runif(1, 0, 2 * pi)
+  dx <- stats::runif(1, -60000, 60000)
+  dy <- stats::runif(1, -18000, 18000)
+  rx <- cx + (occs$x - cx) * cos(ang) - (occs$y - cy) * sin(ang) + dx
+  ry <- cy + (occs$x - cx) * sin(ang) + (occs$y - cy) * cos(ang) + dy
+  ok_v <- !is.na(terra::extract(crete_mask, cbind(rx, ry))[, 1L])
+  if (mean(ok_v) >= 0.85) {
+    pts_sr <- data.frame(x = rx[ok_v], y = ry[ok_v])
+    break
+  }
+}
+
+rc_occ <- terra::rowColFromCell(
+  crete_mask, terra::cellFromXY(crete_mask, as.matrix(occs[, c("x", "y")]))
+)
+nr <- terra::nrow(crete_mask); nc <- terra::ncol(crete_mask)
+pts_torus <- NULL
+for (try_i in seq_len(200L)) {
+  sh_r <- sample.int(nr, 1L); sh_c <- sample.int(nc, 1L)
+  r2 <- ((rc_occ[, 1L] - 1L + sh_r) %% nr) + 1L
+  c2 <- ((rc_occ[, 2L] - 1L + sh_c) %% nc) + 1L
+  cl2 <- terra::cellFromRowCol(crete_mask, r2, c2)
+  ok_t <- !is.na(terra::values(crete_mask)[cl2, 1L])
+  if (mean(ok_t) >= 0.65) {
+    pts_torus <- as.data.frame(terra::xyFromCell(crete_mask, cl2[ok_t]))
+    names(pts_torus) <- c("x", "y")
+    break
+  }
+}
+```
+
+```{r}
+#| echo: false
+#| results: asis
+fx_slots <- data.frame(
+  `Slot / Call` = c(
+    "`fx_osborne$replicates`", "`fx_osborne$diagnostics`",
+    "`fx_osborne$replicate_jaccard`", "`fx_rare$diagnostics`"
+  ),
+  `Type & size` = c(
+    sprintf("list (%d tables, each %d x %d)",
+            length(fx_osborne$replicates),
+            nrow(fx_osborne$replicates[[1L]]),
+            ncol(fx_osborne$replicates[[1L]])),
+    sprintf("data.frame (KL: %.4f -> %.4f)",
+            stats::median(fx_osborne$diagnostics$kl_init),
+            stats::median(fx_osborne$diagnostics$kl_final)),
+    sprintf("numeric scalar (%.4f)", fx_osborne$replicate_jaccard),
+    sprintf("data.frame (JSD: %.4f -> %.4f)",
+            stats::median(fx_rare$diagnostics$kl_init),
+            stats::median(fx_rare$diagnostics$kl_final))
+  ),
+  `Description` = c(
+    "Simulated coordinate tables (species, x, y, pool_row) inside Crete.",
+    "Initial vs final KL divergence under Osborne et al. (2022) greedy search.",
+    "Mean pairwise cell overlap across draws (near 0 = spatially diverse).",
+    "Initial vs final Jensen-Shannon divergence under rare_endemic Metropolis."
+  ),
+  check.names = FALSE
+)
+cat(paste(knitr::kable(fx_slots, format = "pipe"), collapse = "\n"), "\n")
+```
+
+::: {.panel-tabset}
+
+### `distance_matched` (Osborne et al., 2022)
+
+```{r}
+#| label: map-null-distmatch
+#| code-fold: true
+#| code-summary: "Show distance_matched Crete map code"
+#| fig.width: 7.8
+#| fig.height: 4.1
+#| fig.cap: "Observed virtual Creta_orophila occurrences (crimson) versus distance-matched null draw 1 (teal triangles) over untouched 250 m SwissTopo/Imhof Crete relief."
+#| fig-alt: "Shaded-relief map of Crete comparing 52 crimson circular observed virtual Creta_orophila occurrences against teal triangular null points generated by osborne KL distance-matched optimisation inside the island mask."
+library(ggplot2)
+
+rel_crete <- biodiv_relief(
+  env$relief,
+  relief_style = "hypso_swiss",
+  sea_style = "coastal",
+  z_factor = 3.2,
+  shade_k = c(0.24, 0.92),
+  local_relief_radius_m = 3000,
+  n_threads = 1L
+)
+e_crete <- as.vector(terra::ext(env$relief))
+
+plot_null_pts <- function(null_xy, null_lbl, badge_txt) {
+  lvls <- c("Observed occs", null_lbl)
+  pts_all <- rbind(
+    data.frame(
+      x = occs$x, y = occs$y,
+      grp = factor("Observed occs", levels = lvls)
+    ),
+    data.frame(
+      x = null_xy$x, y = null_xy$y,
+      grp = factor(null_lbl, levels = lvls)
+    )
+  )
+  mp <- biodiv_map_continuous(
+    cur[["temp"]],
+    relief = rel_crete,
+    boundary = crete_boundary,
+    overlay_alpha = 0,
+    legend_title = NULL,
+    frame_locked_colorbar = FALSE,
+    scalebar = TRUE,
+    north_arrow = TRUE,
+    font_family = "Palatino Linotype",
+    n_threads = 1L
+  )
+  mp$plot +
+    guides(colour = "none") +
+    geom_point(
+      data = pts_all, aes(x = x, y = y, shape = grp),
+      fill = "#12201E", colour = "#12201E",
+      size = 3.7, stroke = 0.25, show.legend = FALSE
+    ) +
+    geom_point(
+      data = pts_all, aes(x = x, y = y, fill = grp, shape = grp),
+      colour = "white", size = 2.95, stroke = 0.50
+    ) +
+    scale_fill_manual(
+      values = stats::setNames(c("#9C1C30", "#1D5B53"), lvls),
+      breaks = lvls, name = NULL
+    ) +
+    scale_shape_manual(
+      values = stats::setNames(c(21, 24), lvls),
+      breaks = lvls, name = NULL
+    ) +
+    coord_sf(
+      xlim = c(e_crete[1], e_crete[2]),
+      ylim = c(e_crete[3], e_crete[4]),
+      crs = st_crs(crete_boundary), expand = FALSE
+    ) +
+    theme(
+      legend.position = "bottom",
+      legend.text = element_text(family = "Palatino Linotype", size = 9.8)
+    ) +
+    annotate(
+      "label", x = 714000, y = 3951500, label = badge_txt,
+      hjust = 1, vjust = 1, family = "Palatino Linotype",
+      fontface = "bold", size = 3.2,
+      fill = scales::alpha("white", 0.92),
+      colour = "#12201E", linewidth = 0.3
+    )
+}
+
+plot_null_pts(
+  fx_osborne$replicates[[1L]][, c("x", "y")],
+  "distance_matched draw 1",
+  "null_distance_matched (osborne KL)"
+)
+```
+
+### `rare_endemic` (JSD + Metropolis)
+
+```{r}
+#| label: map-null-rare
+#| code-fold: true
+#| code-summary: "Show rare_endemic Crete map code"
+#| fig.width: 7.8
+#| fig.height: 4.1
+#| fig.cap: "Observed virtual Creta_orophila occurrences versus rare_endemic distance-matched draw 1 (adaptive quantile bins, JSD, cooled Metropolis) over 250 m SwissTopo Crete relief."
+#| fig-alt: "Shaded-relief map of Crete comparing crimson observed virtual Creta_orophila occurrences against teal triangular null points generated by the rare_endemic Jensen-Shannon Metropolis variant."
+plot_null_pts(
+  fx_rare$replicates[[1L]][, c("x", "y")],
+  "rare_endemic draw 1",
+  "null_distance_matched (rare_endemic JSD)"
+)
+```
+
+### `shift_rotate` (Ridder et al., 2024)
+
+```{r}
+#| label: map-null-sr
+#| code-fold: true
+#| code-summary: "Show shift_rotate Crete map code"
+#| fig.width: 7.8
+#| fig.height: 4.1
+#| fig.cap: "Rigid shift-and-rotate null constellation (Ridder et al., 2024) clipped strictly to Crete land cells over 250 m SwissTopo Crete relief."
+#| fig-alt: "Shaded-relief map of Crete comparing crimson observed virtual Creta_orophila occurrences against a rigidly shifted and rotated teal triangular null constellation clipped inside the coastline."
+plot_null_pts(
+  pts_sr,
+  "shift_rotate draw",
+  "shift_rotate (Ridder et al., 2024)"
+)
+```
+
+### `bias_matched` (Phillips et al., 2009)
+
+```{r}
+#| label: map-null-bias
+#| code-fold: true
+#| code-summary: "Show bias_matched Crete map code"
+#| fig.width: 7.8
+#| fig.height: 4.1
+#| fig.cap: "Effort-weighted bias_matched null draw sampled proportionally to the Crete target-group KDE surface over 250 m SwissTopo relief."
+#| fig-alt: "Shaded-relief map of Crete comparing crimson observed virtual Creta_orophila occurrences against teal triangular bias_matched null points sampled proportionally to target-group survey effort."
+plot_null_pts(
+  pts_bias,
+  "bias_matched draw",
+  "bias_matched (target-group KDE)"
+)
+```
+
+### `visited_sites` (`SDMPlay` / Merckx et al. 2011)
+
+```{r}
+#| label: map-null-visited
+#| code-fold: true
+#| code-summary: "Show visited_sites Crete map code"
+#| fig.width: 7.8
+#| fig.height: 4.1
+#| fig.cap: "Visited-sites null draw sampled strictly from surveyed target-group locations (Guillaumot et al., 2021 SDMPlay Type 1; Merckx et al., 2011) over 250 m SwissTopo relief."
+#| fig-alt: "Shaded-relief map of Crete comparing crimson observed virtual Creta_orophila occurrences against teal triangular visited_sites null points drawn strictly from surveyed target-group locations."
+plot_null_pts(
+  pts_visited,
+  "visited_sites draw",
+  "visited_sites (SDMPlay Type 1)"
+)
+```
+
+### `torus` (Lotwick & Silverman 1982; Harms et al. 2001)
+
+```{r}
+#| label: map-null-torus
+#| code-fold: true
+#| code-summary: "Show torus Crete map code"
+#| fig.width: 7.8
+#| fig.height: 4.1
+#| fig.cap: "Wrapped 2D torus-shift null draw (Lotwick & Silverman, 1982; Harms et al., 2001) over 250 m SwissTopo Crete relief."
+#| fig-alt: "Shaded-relief map of Crete comparing crimson observed virtual Creta_orophila occurrences against teal triangular torus-shift null points wrapped periodically across the island grid."
+plot_null_pts(
+  pts_torus,
+  "torus shift draw",
+  "torus (periodic raster wrap)"
+)
+```
+
+:::
+
+Comparing cumulative pairwise distance curves shows how closely the approximate binned divergence minimisation of `null_distance_matched()` tracks the inter-point spacing of *Creta_orophila* after the `max_iter = 2500L` / `patience = 600L` stopping budget (`kl_init -> kl_final` in the table above). Passing those draws into a live two-predictor `ranger` SDM illustrates why spatially clustered nulls lift the null AUC baseline well above 0.50 (excluding each replicate's occurrence cells from its background sample):
+
+```{r}
+roc_auc <- function(y, p) {
+  r <- rank(p)
+  n1 <- sum(y == 1L); n0 <- sum(y == 0L)
+  (sum(r[y == 1L]) - n1 * (n1 + 1) / 2) / (n1 * n0)
+}
+
+fit_oob_auc <- function(pts_xy, seed_val) {
+  occ_c <- unique(terra::cellFromXY(
+    crete_mask, as.matrix(pts_xy[, c("x", "y")])
+  ))
+  set.seed(seed_val)
+  bg_c <- sample(setdiff(land_cells, occ_c), 200L)
+  occ_e <- as.data.frame(
+    terra::values(cur)[occ_c, c("temp", "prec"), drop = FALSE]
+  )
+  bg_e <- as.data.frame(
+    terra::values(cur)[bg_c, c("temp", "prec"), drop = FALSE]
+  )
+  df <- rbind(data.frame(y = 1L, occ_e), data.frame(y = 0L, bg_e))
+  df <- df[stats::complete.cases(df), ]
+  df$yf <- factor(df$y, levels = c("0", "1"))
+  rf <- ranger::ranger(
+    yf ~ temp + prec, data = df, probability = TRUE,
+    num.trees = 100, num.threads = 1, seed = seed_val
+  )
+  roc_auc(df$y, rf$predictions[, "1"])
+}
+
+obs_auc <- fit_oob_auc(occs, seed_val = 500L)
+null_aucs <- vapply(seq_along(fx_osborne$replicates), function(k) {
+  fit_oob_auc(fx_osborne$replicates[[k]], seed_val = 500L + k)
+}, numeric(1))
+```
+
+Note that random-bootstrap OOB AUC on spatially clustered occurrence points conflates local spatial interpolation leakage with environmental gradient alignment, so both observed and null OOB AUC are inflated. For leak-free SDM significance testing, evaluate observed and null models on identical spatial-block or `knndm` cross-validation folds inside `fastesm::esm_null_test()`.
+
+```{r}
+#| echo: false
+#| results: asis
+sdm_tbl <- data.frame(
+  Dataset = c(
+    "Observed virtual `Creta_orophila`",
+    "Distance-matched null mean (5 draws)",
+    "Distance-matched null range"
+  ),
+  `OOB AUC` = c(
+    sprintf("%.3f", obs_auc),
+    sprintf("%.3f", mean(null_aucs)),
+    sprintf("%.3f to %.3f", min(null_aucs), max(null_aucs))
+  ),
+  check.names = FALSE
+)
+cat(paste(knitr::kable(sdm_tbl, format = "pipe", row.names = FALSE),
+          collapse = "\n"), "\n")
+```
+
+```{r}
+#| label: plot-ecdf-distances
+#| code-fold: true
+#| code-summary: "Show pairwise distance ECDF chart code"
+#| dev: svglite
+#| fig.width: 8.0
+#| fig.height: 4.2
+#| fig.cap: "Empirical cumulative distribution of pairwise geographic distances (km) comparing observed virtual Creta_orophila records against three null_distance_matched() replicates."
+#| fig-alt: "Empirical cumulative distribution curves of pairwise geographic distance from 0 to 100 km comparing observed virtual Creta_orophila records in black against three closely aligned distance-matched null draws."
+dist_df <- rbind(
+  data.frame(
+    km = as.numeric(stats::dist(occs[, c("x", "y")])) / 1000,
+    set = "Observed"
+  ),
+  do.call(rbind, lapply(seq_len(3L), function(k) {
+    xy_k <- fx_osborne$replicates[[k]][, c("x", "y")]
+    data.frame(
+      km = as.numeric(stats::dist(xy_k)) / 1000,
+      set = paste("Draw", k)
+    )
+  }))
+)
+dist_df$set <- factor(
+  dist_df$set, levels = c("Observed", "Draw 1", "Draw 2", "Draw 3")
+)
+
+ggplot(dist_df, aes(km, colour = set)) +
+  stat_ecdf(linewidth = 0.95, pad = FALSE) +
+  scale_colour_manual(
+    values = c(
+      Observed = "#12201E", `Draw 1` = "#B75347",
+      `Draw 2` = "#E09351", `Draw 3` = "#4A7D82"
+    ),
+    name = NULL
+  ) +
+  labs(
+    x = "Pairwise geographic distance (km)",
+    y = "Cumulative share of point pairs"
+  ) +
+  theme_minimal(base_family = "Palatino Linotype", base_size = 12.2) +
+  theme(
+    plot.background = element_rect(fill = "#FFFFFF", colour = NA),
+    panel.background = element_rect(fill = "#FFFFFF", colour = NA),
+    panel.grid.minor = element_blank(),
+    panel.border = element_rect(
+      fill = NA, colour = "#B8C7C2", linewidth = 0.35
+    ),
+    legend.position = "bottom"
+  )
+```
+
+::: {.callout-warning}
+## Type-I error calibration depends on matching the survey mechanism and mask geometry
+Each [simulation arm](../BENCHMARKS.html) comprised 200 datasets with 99 null draws per dataset. Add-one probabilities have at most 100 levels. The continuous uniform reference of a Kolmogorov–Smirnov test cannot establish calibration on this grid. We report rejection rates at `alpha = 0.05` with 95% binomial intervals.
+
+- On the regular grid under `bias_only_H0`, the rejection rate was 100% (98.2% to 100.0%) with `random` and 0.035 [0.014, 0.071] with `bias_matched`. Under `spatial_shift` on that grid, `torus` gave 17.5% (12.5% to 23.5%).
+- On the irregular island under `spatial_shift`, the rate for `shift_rotate` was 0.045 [0.021, 0.084]. The intervals for this arm and the regular-grid `bias_matched` arm are compatible with 0.05.
+:::
+
+## 3. Environmental-field null families (`null_msr()` & `null_landscape()`)
+
+Instead of moving occurrence points, environmental-field nulls keep species locations fixed and randomise the **environmental predictors** while preserving spatial autocorrelation:
+
+- **`null_msr(..., engine = "lanczos_mem", disconnected = "within_component")`:** constructs a spatial neighbour graph strictly over Crete's land cells (handling offshore islets independently without bridging sea cells) and randomises Moran eigenvector modes (Wagner & Dray, 2015).
+- **`null_landscape()`:** simulates Cressie WLS `variogram_match` copies (Cressie, 1985), stationary `grf` fields (Dietrich & Newsam, 1997), fractal `fbm` surfaces, and noisy directional `gradient` surfaces to benchmark SDM overfitting against biologically irrelevant smooth predictors (Beale et al., 2008; Fourcade et al., 2018; Sciaini et al., 2018, `NLMR`).
+
+```{r}
+temp_3km <- terra::aggregate(
+  cur[["temp"]], fact = 3L, fun = mean, na.rm = TRUE
+)
+msr_crete <- null_msr(
+  temp_3km,
+  n_rep = 4L,
+  engine = "lanczos_mem",
+  k_mem = 220L,
+  disconnected = "within_component",
+  seed = 201L,
+  n_threads = 1L
+)
+
+nl_vg <- null_landscape(
+  cur[[c("temp", "prec")]],
+  type = "variogram_match",
+  n_rep = 2L,
+  return_diagnostics = TRUE,
+  seed = 401L,
+  n_threads = 1L
+)
+nl_grf <- null_landscape(
+  cur[["temp"]], type = "grf", range = 25000, sill = 1, nugget = 0.05,
+  n_rep = 1L, return_diagnostics = TRUE, seed = 402L, n_threads = 1L
+)
+nl_fbm <- null_landscape(
+  cur[["temp"]], type = "fbm", hurst = 0.7,
+  n_rep = 1L, return_diagnostics = TRUE, seed = 403L, n_threads = 1L
+)
+nl_grad <- null_landscape(
+  cur[["temp"]], type = "gradient", angle = pi / 6, nugget = 0.15,
+  n_rep = 1L, return_diagnostics = TRUE, seed = 404L, n_threads = 1L
+)
+```
+
+```{r}
+#| echo: false
+#| results: asis
+vg_tbl <- data.frame(
+  Predictor = names(nl_vg$variogram_fits),
+  `Fitted range (km)` = round(
+    vapply(nl_vg$variogram_fits, function(f) f$range / 1000, numeric(1)), 2
+  ),
+  `Partial sill` = round(
+    vapply(nl_vg$variogram_fits, function(f) f$partial_sill, numeric(1)), 2
+  ),
+  Nugget = round(
+    vapply(nl_vg$variogram_fits, function(f) f$nugget, numeric(1)), 2
+  ),
+  Status = vapply(nl_vg$variogram_fits, function(f) f$status, character(1)),
+  check.names = FALSE
+)
+cat(paste(knitr::kable(vg_tbl, format = "pipe", row.names = FALSE),
+          collapse = "\n"), "\n")
+```
+
+::: {.panel-tabset}
+
+### `null_msr` (`lanczos_mem` island)
+
+```{r}
+#| label: map-msr-crete
+#| code-fold: true
+#| code-summary: "Show Lanczos MSR Crete maps code"
+#| fig.width: 7.8
+#| fig.height: 7.9
+#| fig.cap: "Observed 3 km Crete temperature versus Lanczos Moran Spectral Randomisation surrogate 1 over 250 m SwissTopo/Imhof Crete relief sharing one colour scale."
+#| fig-alt: "Two vertically stacked 3 km temperature maps of Crete over shaded relief comparing observed mountain-to-coast temperatures in panel (a) against Lanczos Moran spectral randomisation surrogate 1 in panel (b) on a shared 6 to 24.5 deg C spectral scale."
+library(patchwork)
+
+pal_temp <- rev(biodiv_palette("spectral_diverging", 100L))
+obs_1km <- terra::mask(
+  terra::resample(temp_3km, cur[[1L]], method = "near"), cur[[1L]]
+)
+rep_1km <- terra::mask(
+  terra::resample(msr_crete$rasters[[1L]], cur[[1L]], method = "near"),
+  cur[[1L]]
+)
+t_rng <- c(5.5, 24.5)
+t_brk <- c(6, 10, 14, 18, 22, 24.5)
+
+p_obs <- biodiv_map_continuous(
+  obs_1km, relief = rel_crete, boundary = crete_boundary,
+  palette = pal_temp, limits = t_rng, breaks = t_brk,
+  overlay_alpha = 0.66,
+  legend_title = "Observed temperature (deg C, 3 km)",
+  scalebar = TRUE, north_arrow = TRUE,
+  font_family = "Palatino Linotype", n_threads = 1L
+)$plot +
+  annotate(
+    "label", x = 714000, y = 3951500, label = "(a) Observed Crete temp",
+    hjust = 1, vjust = 1, family = "Palatino Linotype",
+    fontface = "bold", size = 3.3,
+    fill = scales::alpha("white", 0.92),
+    colour = "#12201E", linewidth = 0.3
+  )
+
+p_sur <- biodiv_map_continuous(
+  rep_1km, relief = rel_crete, boundary = crete_boundary,
+  palette = pal_temp, limits = t_rng, breaks = t_brk,
+  overlay_alpha = 0.66,
+  legend_title = "Lanczos MSR surrogate 1 (deg C, 3 km)",
+  scalebar = FALSE, north_arrow = FALSE,
+  font_family = "Palatino Linotype", n_threads = 1L
+)$plot +
+  annotate(
+    "label", x = 714000, y = 3951500, label = "(b) Lanczos MSR surrogate 1",
+    hjust = 1, vjust = 1, family = "Palatino Linotype",
+    fontface = "bold", size = 3.3,
+    fill = scales::alpha("white", 0.92),
+    colour = "#12201E", linewidth = 0.3
+  )
+
+p_obs / p_sur
+```
+
+### `variogram_match` (Cressie WLS)
+
+```{r}
+#| label: map-nl-vg
+#| code-fold: true
+#| code-summary: "Show variogram_match map code"
+#| fig.width: 7.8
+#| fig.height: 4.1
+#| fig.cap: "Variogram-matched neutral temperature raster on Crete generated by null_landscape(..., type = 'variogram_match') over 250 m SwissTopo relief."
+#| fig-alt: "Shaded-relief map of Crete showing a Cressie WLS variogram-matched neutral temperature raster spanning 8 to 24 deg C with realistic spatial patchiness uncorrelated with topography."
+biodiv_map_continuous(
+  nl_vg$rasters[[1L]][["temp"]],
+  relief = rel_crete, boundary = crete_boundary,
+  palette = pal_temp, limits = c(7.5, 24.5),
+  breaks = c(8, 12, 16, 20, 24),
+  overlay_alpha = 0.66,
+  legend_title = "Variogram-matched neutral temperature (deg C)",
+  scalebar = TRUE, north_arrow = TRUE,
+  font_family = "Palatino Linotype", n_threads = 1L
+)$plot
+```
+
+### `grf` (Gaussian random field)
+
+```{r}
+#| label: map-nl-grf
+#| code-fold: true
+#| code-summary: "Show GRF map code"
+#| fig.width: 7.8
+#| fig.height: 4.1
+#| fig.cap: "Stationary Gaussian random field (25 km correlation range) on Crete over 250 m SwissTopo relief."
+#| fig-alt: "Shaded-relief map of Crete draped with a stationary circulant-embedding Gaussian random field neutral surface with 25 km spatial correlation range."
+pal_hokusai1 <- grDevices::colorRampPalette(
+  c("#224B5E", "#4A7D82", "#94B594", "#EDC775",
+    "#E09351", "#DF7E66", "#B75347", "#6D2F20"),
+  space = "Lab"
+)(100L)
+
+biodiv_map_continuous(
+  nl_grf$rasters[[1L]],
+  relief = rel_crete, boundary = crete_boundary,
+  palette = pal_hokusai1, limits = c(-3.6, 3.8),
+  breaks = c(-3, -1.5, 0, 1.5, 3),
+  overlay_alpha = 0.66,
+  legend_title = "Gaussian random field (range = 25 km)",
+  scalebar = TRUE, north_arrow = TRUE,
+  font_family = "Palatino Linotype", n_threads = 1L
+)$plot
+```
+
+### `fbm` (Fractional Brownian motion)
+
+```{r}
+#| label: map-nl-fbm
+#| code-fold: true
+#| code-summary: "Show fBM map code"
+#| fig.width: 7.8
+#| fig.height: 4.1
+#| fig.cap: "Fractional Brownian motion neutral landscape (Hurst H = 0.70) on Crete over 250 m SwissTopo relief."
+#| fig-alt: "Shaded-relief map of Crete draped with a smooth fractional Brownian motion neutral surface generated with Hurst parameter 0.70."
+biodiv_map_continuous(
+  nl_fbm$rasters[[1L]],
+  relief = rel_crete, boundary = crete_boundary,
+  palette = pal_hokusai1, limits = c(-0.2, 1.6),
+  breaks = c(-0.2, 0.2, 0.6, 1.0, 1.4),
+  overlay_alpha = 0.66,
+  legend_title = "Fractional Brownian motion (H = 0.70)",
+  scalebar = TRUE, north_arrow = TRUE,
+  font_family = "Palatino Linotype", n_threads = 1L
+)$plot
+```
+
+### `gradient` (Directional ramp)
+
+```{r}
+#| label: map-nl-grad
+#| code-fold: true
+#| code-summary: "Show gradient map code"
+#| fig.width: 7.8
+#| fig.height: 4.1
+#| fig.cap: "Noisy directional gradient neutral landscape (30 deg orientation) on Crete over 250 m SwissTopo relief."
+#| fig-alt: "Shaded-relief map of Crete draped with a noisy directional gradient neutral landscape oriented at 30 degrees from west-southwest to east-northeast."
+biodiv_map_continuous(
+  nl_grad$rasters[[1L]],
+  relief = rel_crete, boundary = crete_boundary,
+  palette = pal_hokusai1, limits = c(-3.2, 3.0),
+  breaks = c(-3, -1.5, 0, 1.5, 3),
+  overlay_alpha = 0.66,
+  legend_title = "Directional gradient (30 deg + noise)",
+  scalebar = TRUE, north_arrow = TRUE,
+  font_family = "Palatino Linotype", n_threads = 1L
+)$plot
+```
+
+:::
+
+## 4. Spatial map correlations with REML-deflated MSR (`null_msr_test()`)
+
+When correlating two spatial maps, such as 12-species Crete richness against climate predictors, a standard Spearman test treats every cell as independent and produces tiny *p*-values (`< 1e-7`) even for unrelated smooth maps.
+
+`null_msr_test()` (experimental; verified up to `N <= 2,000` sites) solves this in three transparent steps without ever peeking at the reference map during kernel selection:
+
+1. **Scale-invariant profile REML kernel selection:** evaluates 21 candidate spatial covariance kernels $K$ (exponential, Matérn 3/2, and Gaussian across seven log-spaced correlation ranges) directly on each response field $y$ via profile REML:
+
+   $$
+   \begin{aligned}
+   \ell_{\text{REML}}(K) &= -\frac{1}{2}\Big[(n - 1)\log Q(K) + \log |K| + \log(\mathbf{1}^\top K^{-1}\mathbf{1})\Big], \\
+   Q(K) &= (y - \hat{\mu}\mathbf{1})^\top K^{-1}(y - \hat{\mu}\mathbf{1})
+   \end{aligned}
+   $$
+2. **Doubly centred (deflated) eigenbasis:** forms $H K H$ where $H = I - \frac{1}{n}\mathbf{1}\mathbf{1}^\top$, removing the constant intercept eigenvector so all remaining $n - 1$ Moran spatial eigenvectors are strictly orthogonal to the mean, then randomises singleton signs to build spatially coherent surrogates.
+3. **Built-in diagnostic gate (`diagnostic_pass`) & planned-denominator BH:** checks both multi-scale Moran's *I* (on the fitted graph AND an independent lag-2 distance annulus $1.5\,d_{\text{NN}} < d \le 3\,d_{\text{NN}}$) and mean surrogate self-correlation (`<= 0.50`), and applies Benjamini-Hochberg adjustment over the full planned test count.
+
+First, we assemble 12-species Crete richness and aggregate richness and climate layers onto a 5 km grid (`450` complete land cells):
+
+```{r}
+build_comm_raster <- function(mat, cells, template) {
+  lyrs <- lapply(seq_len(ncol(mat)), function(j) {
+    r <- terra::rast(template)
+    vals <- rep(NA_real_, terra::ncell(r))
+    vals[cells] <- mat[, j]
+    terra::values(r) <- vals
+    names(r) <- colnames(mat)[j]
+    r
+  })
+  do.call(c, lyrs)
+}
+
+comm_pres <- build_comm_raster(
+  crete_community_probs$present, crete_community_probs$cells, cur[[1L]]
+)
+rich_1km <- sum(comm_pres >= 0.5)
+names(rich_1km) <- "richness"
+
+grid_5km <- terra::aggregate(
+  c(rich_1km, cur[[c("temp", "prec", "aridity")]]),
+  fact = 5L, fun = mean, na.rm = TRUE
+)
+v5 <- terra::values(grid_5km, mat = TRUE)
+ok5 <- stats::complete.cases(v5)
+xy5 <- terra::xyFromCell(grid_5km[[1L]], which(ok5))
+```
+
+Next, we run `null_msr_test()` with REML kernel selection and compare its adjusted *p*-values against naive non-spatial Spearman correlation tests:
+
+```{r}
+msr_cor <- null_msr_test(
+  reference = v5[ok5, "richness"],
+  fields = v5[ok5, c("temp", "prec", "aridity")],
+  coords = xy5,
+  n_rep = 199L,
+  method = "spearman",
+  graph = "reml_kernel",
+  seed = 301L
+)
+
+naive_p <- vapply(c("temp", "prec", "aridity"), function(f) {
+  stats::cor.test(
+    v5[ok5, "richness"], v5[ok5, f],
+    method = "spearman", exact = FALSE
+  )$p.value
+}, numeric(1))
+```
+
+```{r}
+#| echo: false
+#| results: asis
+cor_cmp <- data.frame(
+  Predictor = msr_cor$field,
+  `Spearman rho` = round(msr_cor$observed, 3),
+  `Naive p-value` = sprintf("%.2e", naive_p[msr_cor$field]),
+  `MSR p_raw` = round(msr_cor$p_raw, 3),
+  `MSR p_bh_global` = round(msr_cor$p_bh_global, 3),
+  `REML kernel` = msr_cor$selected_kernel,
+  `Diagnostic pass` = msr_cor$diagnostic_pass,
+  check.names = FALSE
+)
+cat(paste(knitr::kable(cor_cmp, format = "pipe", row.names = FALSE),
+          collapse = "\n"), "\n")
+```
+
+On this simulated 450-cell Crete teaching grid, a naive Spearman test flags all three predictors (`p < 1e-7`). Once REML-deflated MSR accounts for spatial autocorrelation, only `temp` remains below 0.05 (`p_bh_global = 0.015`, `diagnostic_pass = TRUE`), while `aridity` does not exceed spatially structured chance (`p_bh_global = 0.375`, `diagnostic_pass = TRUE`). Crucially, `prec` fails the lag-2 annulus diagnostic (`diagnostic_pass = FALSE`), illustrating how `null_msr_test()` flags surrogate autocorrelation mismatch explicitly so failed rows are treated as descriptive summaries and never over-interpreted as inferential proof.
+
+## References
+
+- Barber, R. A., Ball, S. G., Morris, R. K. A., & Gilbert, F. (2022). Target-group backgrounds prove effective at correcting sampling bias in Maxent models. *Diversity and Distributions*, 28(1), 128-141. https://doi.org/10.1111/ddi.13442
+- Beale, C. M., Lennon, J. J., & Gimona, A. (2008). Opening the climate envelope reveals no macroscale associations with climate in European birds. *Proceedings of the National Academy of Sciences*, 105(39), 14908-14912. https://doi.org/10.1073/pnas.0803506105
+- Bohl, C. L., Kass, J. M., & Anderson, R. P. (2019). A new null model approach to quantify performance and significance for ecological niche models of species distributions. *Journal of Biogeography*, 46(6), 1101-1111. https://doi.org/10.1111/jbi.13573
+- Cressie, N. (1985). Fitting variogram models by weighted least squares. *Journal of the International Association for Mathematical Geology*, 17(5), 563-586. https://doi.org/10.1007/BF01032109
+- Dietrich, C. R., & Newsam, G. N. (1997). Fast and exact simulation of stationary Gaussian processes through circulant embedding of the covariance matrix. *SIAM Journal on Scientific Computing*, 18(4), 1088-1107. https://doi.org/10.1137/S1064827592240555
+- Fourcade, Y., Besnard, A. G., & Secondi, J. (2018). Paintings predict the distribution of species, or the challenge of selecting environmental predictors and evaluation statistics. *Global Ecology and Biogeography*, 27(2), 245-256. https://doi.org/10.1111/geb.12684
+- Guillaumot, C., Martin, A., Eléaume, M., Danis, B., & Saucède, T. (2021). *SDMPlay: Species Distribution Modelling Playground*. CRAN R package. https://CRAN.R-project.org/package=SDMPlay
+- Harms, K. E., Condit, R., Hubbell, S. P., & Foster, R. B. (2001). Habitat associations of trees and shrubs in a 50-ha neotropical forest plot. *Journal of Ecology*, 89(6), 947-959. https://doi.org/10.1111/j.1365-2745.2001.00615.x
+- Kass, J. M., Muscarella, R., Galante, P. J., Bohl, C. L., Pinilla-Buitrago, G. E., Boria, R. A., Soley-Guardia, M., & Anderson, R. P. (2021). ENMeval 2.0: Redesigned for customizable and reproducible modeling of species' niches and distributions. *Methods in Ecology and Evolution*, 12(9), 1602-1608. https://doi.org/10.1111/2041-210X.13628
+- Lotwick, H. W., & Silverman, B. W. (1982). Methods for analysing spatial processes of several types of points. *Journal of the Royal Statistical Society Series B: Statistical Methodology*, 44(3), 406-413. https://doi.org/10.1111/j.2517-6161.1982.tb01221.x
+- Merckx, B., Steyaert, M., Vanreusel, A., Vincx, M., & Vanaverbeke, J. (2011). Null models reveal preferential sampling, spatial autocorrelation and overfitting in habitat suitability modelling. *Ecological Modelling*, 222(3), 588-597. https://doi.org/10.1016/j.ecolmodel.2010.11.016
+- Osborne, O. G., Fell, H. G., Atkins, H., van Tol, J., Phillips, D., Herrera-Alsina, L., Mynard, P., Bocedi, G., Gubry-Rangin, C., Lancaster, L. T., Creer, S., Nangoy, M., Fahri, F., Lupiyaningdyah, P., Sudiana, I. M., Juliandi, B., Travis, J. M. J., Papadopulos, A. S. T., & Algar, A. C. (2022). Fauxcurrence: simulating multi-species occurrences for null models in species distribution modelling and biogeography. *Ecography*, 2022(7), e05880. https://doi.org/10.1111/ecog.05880
+- Phillips, S. J., Dudík, M., Elith, J., Graham, C. H., Lehmann, A., Leathwick, J., & Ferrier, S. (2009). Sample selection bias and presence-only distribution models: implications for background and pseudo-absence data. *Ecological Applications*, 19(1), 181-197. https://doi.org/10.1890/07-2153.1
+- Raes, N., & ter Steege, H. (2007). A null-model for significance testing of presence-only species distribution models. *Ecography*, 30(5), 727-736. https://doi.org/10.1111/j.2007.0906-7590.05041.x
+- Ridder, G. I., Hardy, O. J., & Ovaskainen, O. (2024). Generating spatially realistic environmental null models with the shift-&-rotate approach helps evaluate false positives in species distribution modelling. *Methods in Ecology and Evolution*, 15(12), 2331-2342. https://doi.org/10.1111/2041-210X.14443
+- Sciaini, M., Fritsch, M., Scherer, C., & Simpkins, C. E. (2018). NLMR and landscapetools: An integrated environment for simulating and modifying neutral landscape models in R. *Methods in Ecology and Evolution*, 9(11), 2240-2248. https://doi.org/10.1111/2041-210X.13076
+- Wagner, H. H., & Dray, S. (2015). Generating spatially constrained null models for irregularly spaced data using Moran spectral randomization methods. *Methods in Ecology and Evolution*, 6(10), 1169-1178. https://doi.org/10.1111/2041-210X.12407

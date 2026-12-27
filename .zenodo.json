@@ -1,0 +1,18 @@
+{
+  "upload_type": "software",
+  "title": "fastnulls: Fast C++17 Model-Agnostic Spatial and Community Null Models",
+  "version": "1.2.0",
+  "description": "Compiled C++17 and OpenMP model-agnostic spatial, environmental, and community null-model engines for 'terra' and 'sf' workflows. Provides three-regime Moran Spectral Randomization (exact deflated LAPACK MEMs, matrix-free Thick-Restart Block Lanczos with archipelago within-component allocation and orthogonal Householder residual rotation, and 2D DCT/FFT spectral grids), feasible circulant-embedding Gaussian random fields and Cressie WLS variogram-matched neutral landscapes, distance-matched 'fauxcurrence' null occurrences inside accessible area M, unified binary ('SIM1'-'SIM9'/Curveball) and quantitative/categorical ('nullcat') community matrix randomization, environmentally constrained and fixed-marginal species co-occurrence testing, and presence-absence matrix (PAM) dispersion and diversity field nulls.",
+  "creators": [
+    {
+      "name": "Kougioumoutzis, Konstantinos",
+      "orcid": "0000-0002-6938-3025"
+    }
+  ],
+  "license": "GPL-3.0-only",
+  "keywords": [
+    "spatial null models",
+    "community ecology",
+    "Moran spectral randomisation"
+  ]
+}

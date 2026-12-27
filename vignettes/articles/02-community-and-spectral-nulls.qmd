@@ -1,0 +1,519 @@
+---
+title: "2. Community, co-occurrence, PAM, and spectral null models"
+format: html
+---
+
+<!-- Precomputed from _src/02-community-and-spectral-nulls.qmd.orig via render_articles.R; do not edit by hand. -->
+
+<div class="esm-callout esm-callout-note" data-callout-kind="note">
+<div class="esm-callout-title">Virtual Crete Flora teaching dataset</div>
+
+All 12 species distributions (`crete_community_probs`) and climate grids in this guide belong to the **virtual (simulated)** Crete Virtual Flora (not real Cretan endemic plants) draped over 250 m Crete topography (`EPSG:2100`, Greek Grid).
+
+**Crete elevation data**
+
+produced using Copernicus WorldDEM™-90 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved.
+
+The organisations in charge of the Copernicus programme by law or by delegation do not incur any liability for any use of the Copernicus WorldDEM™-90.
+
+GPL-3 covers the package code. The Copernicus licence governs the elevation data and their derivatives. If you grant others the right to distribute the original or modified data or communicate them to the public, you must bind them to Article 6(a)–(d), including the applicable source and liability notices and the prohibition on implying official endorsement.
+
+</div>
+
+When you combine distribution models for multiple species across an island, two species rarely appear together in the same grid cell by pure coincidence. Sometimes they share the same mountain climate (habitat filtering), sometimes dispersal limits them to one mountain range, and sometimes they exclude one another locally. Separating these mechanisms requires null models that hold the exact right row, column, habitat, or spatial constraints fixed.
+
+## 1. Guide to `sim1`–`sim9` and continuous/categorical nulls
+
+`null_randomize()` handles binary, categorical, and continuous community matrices in **Sites x Species** orientation through one unified C++17 / OpenMP interface:
+
+- **Gotelli (2000) binary family (`sim1`–`sim9`):** Every binary algorithm fixes or frees **site richness (rows)** and **species incidence (columns)**:
+  - `sim1` (equiprobable rows & columns): preserves only total matrix fill $F$; appropriate when testing both richness and range-size variation.
+  - `sim2` (equiprobable rows, fixed columns): keeps each species' range size fixed while letting site richness vary freely; ideal for testing site-richness variance or Schluter's *V*.
+  - `sim3` (fixed rows, equiprobable columns): preserves site richness while letting species range sizes vary.
+  - `sim4`–`sim8` (proportional row and/or column probabilities): draw presences via exact successive probability-proportional-to-size (PPS) sampling without replacement.
+  - `sim9` (alias `"curveball"`, fixed rows & fixed columns): preserves exact site richness AND exact species incidence via bitwise Strona Curveball trades (Strona et al., 2014).
+- **Beyond binary matrices (`binned_curveball`, `categorical_curveball`, `categorical_swap`, `strata_shuffle`):** Following Kling (2025, `nullcat`), `fastnulls` implements fixed-marginal randomisation for quantitative suitability, abundance, or discrete cover classes (`binned_curveball`, `categorical_curveball`, `categorical_swap`), alongside a separate ESM-verse quantile-stratum permutation (`strata_shuffle`, which does not fix row or column totals):
+
+|Method                  |Input type                                  |Algorithm & constraints                                                                                                                                                                     |
+|:-----------------------|:-------------------------------------------|:-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+|`binned_curveball`      |Continuous matrix (suitability, abundance)  |Bins continuous values into `n_strata` equal-width classes and runs multiset Curveball; `fixed = 'cell'` moves exact values with traded cells, while `'stratum'` redraws within final bins. |
+|`categorical_curveball` |Categorical matrix (e.g., Low / Med / High) |Preserves the exact count of every category in every row and every column using extended multiset Curveball moves (including 3-row/2-column cycles for K >= 3 states).                      |
+|`categorical_swap`      |Categorical matrix (discrete states)        |Preserves row and column category counts using classical 2 x 2 checkerboard swaps ((a, b), (b, a)) -> ((b, a), (a, b)).                                                                     |
+|`strata_shuffle`        |Continuous matrix (suitability, abundance)  |Divides values into `n_strata` empirical quantile strata and permutes continuous values strictly within each stratum (not a fixed-margin Curveball swap).                                   | 
+
+<div class="esm-callout esm-callout-warning" data-callout-kind="warning">
+<div class="esm-callout-title"><code>sim9</code> burn-in scaling, mixing checks, and spatial constraints</div>
+
+When you omit `burnin_trades` or `thin_trades` under `method = "sim9"` (`"curveball"`), `fastnulls` automatically scales MCMC length with the effective number of presences $N$: each chain burns in for $\max(10{,}000,\; 5N)$ trades and thins by $\max(100,\; \lceil N / 2 \rceil)$ trades. Always inspect `effective_trades` and `frozen_cell_fraction` in `$diagnostics`: tight spatial masks can freeze cells and reduce mobility. Remember also that `spatial_swap = TRUE` constrains each individual trade within `spatial_radius_cells` (a per-move local constraint that can still diffuse over long chains), whereas `admissible_mask` enforces permanent species-specific dispersal bounds.
+
+</div>
+
+We first load Crete's 12-species virtual flora via `esmverse::crete_load_env(include_relief = TRUE)` and aggregate the 1 km presence probabilities to a 3 km community grid (`1,140` complete land cells):
+
+
+```r
+library(fastnulls)
+library(esmverse)
+library(fastrelief)
+library(terra)
+library(sf)
+
+env <- crete_load_env(include_relief = TRUE)
+cur <- env$current
+data("crete_community_probs", package = "esmverse")
+data("crete_boundary", package = "esmverse")
+
+build_comm_raster <- function(mat, cells, template) {
+  lyrs <- lapply(seq_len(ncol(mat)), function(j) {
+    r <- terra::rast(template)
+    vals <- rep(NA_real_, terra::ncell(r))
+    vals[cells] <- mat[, j]
+    terra::values(r) <- vals
+    names(r) <- colnames(mat)[j]
+    r
+  })
+  do.call(c, lyrs)
+}
+
+comm_1km <- build_comm_raster(
+  crete_community_probs$present, crete_community_probs$cells, cur[[1L]]
+)
+comm_prob_3km <- terra::aggregate(
+  comm_1km, fact = 3L, fun = mean, na.rm = TRUE
+)
+comm_bin_3km <- terra::ifel(comm_prob_3km >= 0.30, 1L, 0L)
+omp_available <- fastnulls_has_openmp()
+```
+
+Next, we run three binary `sim9` Curveball variants on `comm_bin_3km`: dense in-memory, spatially local (`spatial_swap`, radius 3 cells), and 64-bit disk-streamed (`output = "bitpacked"`):
+
+
+```r
+rnd_sim9 <- null_randomize(
+  comm_bin_3km, method = "sim9", n_rep = 9L,
+  burnin_trades = 2000L, thin_trades = 200L,
+  seed = 501L, n_threads = 1L
+)
+rnd_sp <- null_randomize(
+  comm_bin_3km, method = "sim9", spatial_swap = TRUE,
+  spatial_radius_cells = 3L, n_rep = 5L,
+  burnin_trades = 2000L, thin_trades = 200L,
+  seed = 502L, n_threads = 1L
+)
+rnd_bit <- null_randomize(
+  comm_bin_3km, method = "sim9", n_rep = 3L,
+  output = "bitpacked", disk_directory = tempdir(),
+  burnin_trades = 2000L, thin_trades = 200L,
+  seed = 503L, n_threads = 1L
+)
+packed_draw1 <- null_read_bitmat(rnd_bit$matrices[[1L]])
+```
+
+Finally, we demonstrate continuous (`binned_curveball`, `strata_shuffle`) and categorical (`categorical_curveball`, `categorical_swap`) null models on a 150-cell Crete subsample:
+
+
+```r
+prob_mat <- terra::values(comm_prob_3km, mat = TRUE)
+ok_3km <- stats::complete.cases(prob_mat)
+prob_clean <- prob_mat[ok_3km, , drop = FALSE]
+sub_prob <- prob_clean[seq(1L, nrow(prob_clean), length.out = 150L), ]
+sub_cat <- matrix(
+  as.character(cut(
+    sub_prob, breaks = c(-Inf, 0.2, 0.5, Inf),
+    labels = c("Low", "Med", "High")
+  )),
+  nrow = nrow(sub_prob), dimnames = dimnames(sub_prob)
+)
+
+rnd_bc <- null_randomize(
+  sub_prob, method = "binned_curveball", n_strata = 5L,
+  n_rep = 5L, burnin_trades = 500L, thin_trades = 100L,
+  seed = 504L, n_threads = 1L
+)
+rnd_cc <- null_randomize(
+  sub_cat, method = "categorical_curveball", n_rep = 5L,
+  burnin_trades = 500L, thin_trades = 100L,
+  seed = 505L, n_threads = 1L
+)
+rnd_cs <- null_randomize(
+  sub_cat, method = "categorical_swap", n_rep = 5L,
+  burnin_trades = 500L, thin_trades = 100L,
+  seed = 506L, n_threads = 1L
+)
+rnd_sh <- null_randomize(
+  sub_prob, method = "strata_shuffle", n_strata = 5L,
+  n_rep = 5L, seed = 507L, n_threads = 1L
+)
+```
+
+|Method                             |Matrix                 | Effective trades| Frozen fraction|Draw 1 class                  |
+|:----------------------------------|:----------------------|----------------:|---------------:|:-----------------------------|
+|`sim9` (dense)                     |Binary (1,140 x 12)    |             4112|           0.590|matrix                        |
+|`sim9` (`spatial_swap`, r = 3)     |Binary (1,140 x 12)    |             1194|           0.879|matrix                        |
+|`sim9` (`bitpacked` on disk)       |Binary (1,140 x 12)    |             2809|           0.677|esmverse_bitmat_v1 (reloaded) |
+|`binned_curveball` (5 strata)      |Continuous (150 x 12)  |              810|           0.158|matrix                        |
+|`categorical_curveball` (3 states) |Categorical (150 x 12) |              931|           0.439|matrix                        |
+|`categorical_swap` (3 states)      |Categorical (150 x 12) |               53|           0.902|matrix                        |
+|`strata_shuffle` (5 strata)        |Continuous (150 x 12)  |                0|           0.242|matrix                        | 
+
+Notice how `null_read_bitmat()` reloads a disk-backed replicate as a compact `esmverse_bitmat_v1` object (37.1 KB vs 54.8 KB dense, with far larger savings as species counts grow past 64). On categorical matrices, `categorical_curveball` mixes far more cells per trade than pairwise `categorical_swap`, and `fastnulls_has_openmp()` reports TRUE.
+
+## 2. Custom community statistics (`null_community_test()`)
+
+Here we pass a custom R callback (`richness_stats`) to `null_community_test()` under `sim2` (fixed species range sizes, free site richness) to test whether Crete's observed richness spread and peak richness differ from random placement.
+
+
+```r
+richness_stats <- function(m) {
+  rs <- rowSums(m)
+  c("Richness SD" = stats::sd(rs), "Peak richness" = max(rs))
+}
+
+comm_test <- null_community_test(
+  comm_bin_3km,
+  fun = richness_stats,
+  method = "sim2",
+  n_rep = 49L,
+  seed = 508L,
+  n_threads = 1L
+)
+```
+
+|Statistic     | Observed| Null mean| Null SD|     SES| p-value|
+|:-------------|--------:|---------:|-------:|-------:|-------:|
+|Richness SD   |    0.859|     1.157|   0.018| -16.323|    0.04|
+|Peak richness |    4.000|     6.102|   0.510|  -4.121|    0.04| 
+
+Calling the S3 `plot(comm_test)` method (documented under `?fastnulls_plots`) delegates straight to `fastrelief::biodiv_plot_null()` to display the empirical null distributions, trimmed kernel densities, 95% two-sided null reference intervals, and observed statistics:
+
+
+<details class="code-fold">
+<summary>Show null_community_test diagnostic plot code</summary>
+
+```r
+plot(
+  comm_test,
+  base_size = 12.2,
+  font_family = "Palatino Linotype"
+) +
+  ggplot2::scale_y_continuous(
+    expand = ggplot2::expansion(mult = c(0, 0.22))
+  )
+```
+
+</details>
+
+![Null-model diagnostic plot produced directly via plot(comm_test) for site richness standard deviation and peak richness across Crete under 49 sim2 randomisations.](figures/02-community-and-spectral-nulls/plot-comm-null-diag-1.svg){width=100% fig-alt="Two-facet white-canvas null-model diagnostic plot comparing observed Richness SD and Peak richness crimson vertical lines against 49 sim2 null histograms, trimmed density curves, and shaded 95 percent two-sided null reference intervals."}
+
+Both `Richness SD` and `Peak richness` sit below the `sim2` expectation, because Crete's virtual mountain endemics and lowland species partition distinct elevation zones instead of overlapping at random.
+
+## 3. Co-occurrence: unconstrained vs habitat vs spatial nulls (`null_cooccurrence()`)
+
+The C-score of Stone & Roberts (1990) measures checkerboard segregation among species pairs. We use `null_cooccurrence()` to examine its sensitivity to the reference model (Peres-Neto et al., 2001). We compare fixed margins (`sim9`) with environmental and spatial constraints.
+
+
+```r
+cooc_sim9 <- null_cooccurrence(
+  comm_bin_3km, method = "sim9", pairwise = TRUE, n_rep = 49L,
+  burnin_trades = 2000L, thin_trades = 200L,
+  seed = 509L, n_threads = 1L
+)
+cooc_env <- null_cooccurrence(
+  comm_bin_3km, method = "env_constrained", prob_mat = comm_prob_3km,
+  weight_scheme = "ct_ra1", sampler = "ecospat_rank",
+  pairwise = FALSE, n_rep = 49L, seed = 510L, n_threads = 1L
+)
+cooc_sp <- null_cooccurrence(
+  comm_bin_3km, method = "spatial_swap", spatial_radius_cells = 3L,
+  n_rep = 49L, burnin_trades = 2000L, thin_trades = 200L,
+  seed = 511L, n_threads = 1L
+)
+```
+
+|Null model                     |metric                | observed| null_mean|   SES| p_two_sided|
+|:------------------------------|:---------------------|--------:|---------:|-----:|-----------:|
+|Unconstrained `sim9`           |C_score               | 19443.70|  17778.55| 36.66|        0.04|
+|Unconstrained `sim9`           |perfect_checkerboards |    42.00|      5.41| 22.08|        0.04|
+|Unconstrained `sim9`           |togetherness          | 13490.95|  11825.81| 36.66|        0.04|
+|`env_constrained` (Peres-Neto) |C_score               | 19443.70|  18266.59| 10.11|        0.04|
+|`env_constrained` (Peres-Neto) |perfect_checkerboards |    42.00|     29.65| 10.29|        0.04|
+|`env_constrained` (Peres-Neto) |togetherness          | 13490.95|  13908.57| -2.26|        0.08|
+|`spatial_swap` (r = 3 cells)   |C_score               | 19443.70|  19013.96|  8.10|        0.04|
+|`spatial_swap` (r = 3 cells)   |perfect_checkerboards |    42.00|     31.71|  7.97|        0.04|
+|`spatial_swap` (r = 3 cells)   |togetherness          | 13490.95|  13061.21|  8.10|        0.04| 
+
+
+<details class="code-fold">
+<summary>Show co-occurrence comparison chart code</summary>
+
+```r
+library(ggplot2)
+
+co_draws <- rbind(
+  data.frame(model = "Unconstrained sim9",
+             C_score = cooc_sim9$null_dist$C_score),
+  data.frame(model = "Environmentally constrained",
+             C_score = cooc_env$null_dist$C_score),
+  data.frame(model = "Spatial swap (r = 3 cells)",
+             C_score = cooc_sp$null_dist$C_score)
+)
+mod_lvls <- rev(unique(co_draws$model))
+co_draws$model <- factor(co_draws$model, levels = mod_lvls)
+co_rng <- stats::aggregate(
+  C_score ~ model, data = co_draws,
+  FUN = stats::quantile, probs = c(0.025, 0.975)
+)
+co_rng <- data.frame(
+  model = co_rng$model,
+  lo = co_rng$C_score[, 1L], hi = co_rng$C_score[, 2L]
+)
+obs_c <- cooc_sim9$summary$observed[1L]
+zebra_c <- data.frame(
+  y_idx = seq_along(mod_lvls),
+  shade = seq_along(mod_lvls) %% 2L == 1L
+)
+zebra_c <- zebra_c[zebra_c$shade, ]
+
+ggplot(co_draws, aes(C_score, model)) +
+  geom_rect(
+    data = zebra_c,
+    aes(xmin = -Inf, xmax = Inf, ymin = y_idx - 0.45, ymax = y_idx + 0.45),
+    inherit.aes = FALSE, fill = "#F6F5F0"
+  ) +
+  geom_vline(
+    xintercept = obs_c, colour = "#9E1B32",
+    linetype = "dashed", linewidth = 0.8
+  ) +
+  geom_segment(
+    data = co_rng,
+    aes(x = lo, xend = hi, y = model, yend = model),
+    inherit.aes = FALSE, colour = "#1D5B53",
+    linewidth = 3.2, alpha = 0.35
+  ) +
+  geom_point(
+    position = position_jitter(width = 0, height = 0.14, seed = 61),
+    shape = 21, fill = "#4A7D82", colour = "white",
+    size = 1.9, stroke = 0.25, alpha = 0.78
+  ) +
+  annotate(
+    "label", x = obs_c, y = 3.38,
+    label = sprintf("Observed C-score = %.0f", obs_c),
+    hjust = 1.05, family = "Palatino Linotype", fontface = "bold",
+    size = 3.2, fill = scales::alpha("white", 0.94),
+    colour = "#9E1B32", linewidth = 0.3
+  ) +
+  labs(x = "Community C-score", y = NULL) +
+  theme_minimal(base_family = "Palatino Linotype", base_size = 12.2) +
+  theme(
+    plot.background = element_rect(fill = "#FFFFFF", colour = NA),
+    panel.background = element_rect(fill = "#FFFFFF", colour = NA),
+    panel.grid.minor = element_blank(),
+    panel.grid.major.y = element_blank()
+  )
+```
+
+</details>
+
+![Observed community C-score (crimson dashed line) versus 49-draw null intervals under unconstrained sim9, environmentally constrained, and local spatial_swap null models.](figures/02-community-and-spectral-nulls/plot-cooc-compare-1.svg){width=100% fig-alt="Horizontal dot-range plot comparing the observed community C-score of 19,444 (dashed crimson vertical line) against 49-draw null distributions for unconstrained sim9, environmentally constrained, and radius-3 local spatial_swap models, showing null expectations shifting steadily closer to the observed value as habitat and spatial constraints are added."}
+
+The observed C-score stays constant. Its standardised departure falls from 36.66 for `sim9` to 10.11 for `env_constrained` and 8.10 for `spatial_swap`. Each model supplies its own null mean and standard deviation. The differences describe sensitivity to the constraints and cannot apportion segregation among ecological causes. The table lists segregated (positive SES) and aggregated (negative SES) pairs under `sim9`.
+
+|species1         |species2        | obs_C| null_mean|    SES| p_adj_BH|
+|:----------------|:---------------|-----:|---------:|------:|--------:|
+|Creta_gramvousae |Creta_heraklii  | 81172|  52216.31|  12.26|     0.06|
+|Creta_chaniensis |Creta_messarae  | 91540|  57278.24|  11.26|     0.06|
+|Creta_gramvousae |Creta_messarae  | 83720|  51801.31|   8.32|     0.06|
+|Creta_orophila   |Creta_lefkensis |    90|   2008.53| -12.71|     0.06|
+|Creta_diktiana   |Creta_lasithii  |   195|   2151.88| -12.38|     0.06|
+|Creta_chaniensis |Creta_rethymnii | 18746|  41095.84| -11.03|     0.06| 
+
+## 4. Presence-absence matrix dispersion & range-diversity nulls (`null_pam()`)
+
+Following Arita et al. (2008, 2012) and the `bamm` framework (Osorio-Olvera & Soberón, 2022), `null_pam()` evaluates site **dispersion fields** (mean range size of resident species) and species **diversity fields** (mean richness of occupied sites), alongside Schluter's *V* and Whittaker's $\beta_W$. Comparing `sim2` against `sim9` showcases a key built-in safeguard: whenever fixed margins lock a statistic mathematically, `fastnulls` marks `status = "invariant_by_design"` cleanly.
+
+
+```r
+pam_sim2 <- null_pam(
+  comm_bin_3km, method = "sim2", n_rep = 49L,
+  seed = 512L, n_threads = 1L
+)
+pam_sim9 <- null_pam(
+  comm_bin_3km, method = "sim9", n_rep = 49L,
+  burnin_trades = 2000L, thin_trades = 200L,
+  seed = 513L, n_threads = 1L
+)
+```
+
+|Metric                 | Observed| SES (sim2)|Status (sim2)       | SES (sim9)|Status (sim9)       |
+|:----------------------|--------:|----------:|:-------------------|----------:|:-------------------|
+|var_sites              |     0.74|     -10.95|ok                  |         NA|invariant_by_design |
+|var_species            | 22058.83|         NA|invariant_by_design |         NA|invariant_by_design |
+|schluter_V             |     0.55|     -10.95|ok                  |         NA|invariant_by_design |
+|whittaker_beta_W       |     6.59|         NA|invariant_by_design |         NA|invariant_by_design |
+|mean_dispersion_field  |   287.03|     -13.43|ok                  |     -11.16|ok                  |
+|var_dispersion_field   | 19981.32|      22.30|ok                  |      13.45|ok                  |
+|mean_summed_dispersion |     0.48|         NA|invariant_by_design |         NA|invariant_by_design |
+|mean_diversity_field   |     2.18|     -10.13|ok                  |      -3.80|ok                  | 
+
+<div class="esm-tabs">
+<ul class="nav nav-tabs" role="tablist">
+  <li class="nav-item" role="presentation"><button class="nav-link active" id="esmtab-02-community-and-spectral-nulls-1-1-tab" data-bs-toggle="tab" data-bs-target="#esmtab-02-community-and-spectral-nulls-1-1" type="button" role="tab" aria-controls="esmtab-02-community-and-spectral-nulls-1-1" aria-selected="true">Crete richness & dispersion-field SES maps</button></li>
+  <li class="nav-item" role="presentation"><button class="nav-link" id="esmtab-02-community-and-spectral-nulls-1-2-tab" data-bs-toggle="tab" data-bs-target="#esmtab-02-community-and-spectral-nulls-1-2" type="button" role="tab" aria-controls="esmtab-02-community-and-spectral-nulls-1-2" aria-selected="false">Arita range-diversity plot</button></li>
+</ul>
+<div class="tab-content">
+<div class="tab-pane fade show active" id="esmtab-02-community-and-spectral-nulls-1-1" role="tabpanel" aria-labelledby="esmtab-02-community-and-spectral-nulls-1-1-tab">
+
+
+
+<details class="code-fold">
+<summary>Show vertical Crete PAM maps code</summary>
+
+```r
+library(patchwork)
+
+rel_crete <- biodiv_relief(
+  env$relief,
+  relief_style = "hypso_swiss",
+  sea_style = "coastal",
+  z_factor = 3.2,
+  shade_k = c(0.24, 0.92),
+  local_relief_radius_m = 3000,
+  n_threads = 1L
+)
+
+rich_3km <- sum(comm_bin_3km)
+ses_3km <- terra::rast(comm_bin_3km[[1L]])
+ses_vals <- rep(NA_real_, terra::ncell(ses_3km))
+ses_vals[which(ok_3km)] <- pam_sim9$dispersion_field$SES
+terra::values(ses_3km) <- ses_vals
+
+rich_1km_v <- terra::mask(
+  terra::resample(rich_3km, cur[[1L]], method = "near"), cur[[1L]]
+)
+ses_1km_v <- terra::mask(
+  terra::clamp(
+    terra::resample(ses_3km, cur[[1L]], method = "near"),
+    lower = -3.5, upper = 3.5
+  ),
+  cur[[1L]]
+)
+
+pal_rich <- rev(biodiv_palette("spectral_diverging", 100L))
+div_pal <- c("#2166AC", "#5A9AC6", "#DDD9CE", "#E07A5F", "#9E1B32")
+
+p_rich <- biodiv_map_continuous(
+  rich_1km_v, relief = rel_crete, boundary = crete_boundary,
+  palette = pal_rich,
+  limits = c(0, 4),
+  breaks = 0:4,
+  overlay_alpha = 0.66,
+  legend_title = "Observed virtual richness (12-species flora, 3 km)",
+  scalebar = TRUE, north_arrow = TRUE,
+  font_family = "Palatino Linotype", n_threads = 1L
+)$plot +
+  annotate(
+    "label", x = 714000, y = 3951500, label = "(a) Observed richness",
+    hjust = 1, vjust = 1, family = "Palatino Linotype",
+    fontface = "bold", size = 3.3,
+    fill = scales::alpha("white", 0.92),
+    colour = "#12201E", linewidth = 0.3
+  )
+
+p_disp <- biodiv_map_continuous(
+  ses_1km_v, relief = rel_crete, boundary = crete_boundary,
+  palette = div_pal, limits = c(-3.5, 3.5),
+  breaks = c(-3.5, -1.75, 0, 1.75, 3.5),
+  overlay_alpha = 0.66,
+  legend_title = "Site dispersion-field SES (sim9, clamped +/- 3.5)",
+  scalebar = FALSE, north_arrow = FALSE,
+  font_family = "Palatino Linotype", n_threads = 1L
+)$plot +
+  annotate(
+    "label", x = 714000, y = 3951500, label = "(b) Dispersion-field SES",
+    hjust = 1, vjust = 1, family = "Palatino Linotype",
+    fontface = "bold", size = 3.3,
+    fill = scales::alpha("white", 0.92),
+    colour = "#12201E", linewidth = 0.3
+  )
+
+p_rich / p_disp
+```
+
+</details>
+
+![Observed 12-species richness (a) and fixed-marginal sim9 site dispersion-field SES (b) across Crete draped over 250 m SwissTopo/Imhof relief.](figures/02-community-and-spectral-nulls/map-pam-crete-1.png){width=100% fig-alt="Two vertically stacked 3 km Crete maps over shaded relief showing observed 12-species virtual flora richness from 0 to 4 in panel (a) and fixed-marginal sim9 dispersion-field standardised effect size in panel (b), highlighting blue narrow-range mountain assemblages and warm crimson lowland generalist zones."}
+
+
+</div>
+<div class="tab-pane fade" id="esmtab-02-community-and-spectral-nulls-1-2" role="tabpanel" aria-labelledby="esmtab-02-community-and-spectral-nulls-1-2-tab">
+
+
+
+<details class="code-fold">
+<summary>Show Arita range-diversity plot code</summary>
+
+```r
+df_rd <- subset(pam_sim9$dispersion_field, richness > 0 & is.finite(SES))
+
+ggplot(df_rd, aes(x = dispersion_cond, y = richness, fill = SES)) +
+  geom_point(
+    shape = 21, colour = "#2B3A42", stroke = 0.25, alpha = 0.86,
+    size = 2.4,
+    position = position_jitter(width = 0, height = 0.08, seed = 62)
+  ) +
+  scale_fill_gradientn(
+    colours = div_pal, limits = c(-3.5, 3.5), oob = scales::squish,
+    guide = guide_colorbar(
+      title.position = "top", title.hjust = 0.5,
+      barheight = grid::unit(4.0, "mm"),
+      frame.colour = "#2B3A42", frame.linewidth = 0.4,
+      ticks.colour = "#2B3A42",
+      theme = theme(
+        legend.key.width = grid::unit(1, "null"),
+        legend.margin = margin(0, 0, 0, 0)
+      )
+    )
+  ) +
+  scale_y_continuous(breaks = seq_len(max(df_rd$richness))) +
+  labs(
+    x = "Site dispersion field (mean range size of residents, cells)",
+    y = "Site species richness",
+    fill = "Fixed-marginal dispersion SES (sim9)"
+  ) +
+  theme_minimal(base_family = "Palatino Linotype", base_size = 12.2) +
+  theme(
+    plot.background = element_rect(fill = "#FFFFFF", colour = NA),
+    panel.background = element_rect(fill = "#FFFFFF", colour = NA),
+    panel.grid.minor = element_blank(),
+    panel.border = element_rect(
+      fill = NA, colour = "#B8C7C2", linewidth = 0.4
+    ),
+    axis.title = element_text(colour = "#12201E", face = "bold"),
+    axis.text = element_text(colour = "#243936"),
+    legend.position = "bottom",
+    legend.justification = "center",
+    legend.title = element_text(hjust = 0.5, face = "bold")
+  )
+```
+
+</details>
+
+![Arita range-diversity plot of Crete 3 km cells coloured by fixed-marginal sim9 dispersion-field SES, separating narrow-range highland assemblages (blue) from widespread lowland generalists (crimson).](figures/02-community-and-spectral-nulls/plot-arita-rd-1.svg){width=100% fig-alt="Arita range-diversity scatter plot plotting site species richness against mean range size of resident species for 3 km Crete cells, coloured on a diverging blue-to-crimson scale by fixed-marginal sim9 dispersion-field SES."}
+
+
+</div>
+</div>
+</div>
+
+Dark blue mountain cells on Lefka Ori, Mt. Psiloritis, and Mt. Dikti carry strongly negative dispersion SES (co-occurring taxa have much smaller ranges than expected under fixed-marginal randomisation, capturing narrow-range highland endemism), whereas warm crimson lowlands carry positive dispersion SES dominated by widespread generalists.
+
+## References
+
+- Arita, H. T., Christen, J. A., Rodríguez, P., & Soberón, J. (2008). Species diversity and distribution in presence-absence matrices: mathematical relationships and biological implications. *The American Naturalist*, 172(4), 519-532. https://doi.org/10.1086/590954
+- Arita, H. T., Christen, A., Rodríguez, P., & Soberón, J. (2012). The presence-absence matrix reloaded: the use and interpretation of range-diversity plots. *Global Ecology and Biogeography*, 21(2), 282-292. https://doi.org/10.1111/j.1466-8238.2011.00662.x
+- Gotelli, N. J. (2000). Null model analysis of species co-occurrence patterns. *Ecology*, 81(9), 2606-2621. https://doi.org/10.1890/0012-9658%282000%29081%5B2606:nmaosc%5D2.0.co;2
+- Kling, M. (2025). *nullcat: Null Models for Categorical and Continuous Community Matrices*. R package version 0.1.0. https://doi.org/10.32614/CRAN.package.nullcat
+- Osorio-Olvera, L., & Soberón, J. (2022). *bamm: Species Distribution Models as a Function of Biotic, Abiotic and Movement Factors (BAM)*. R package version 0.4.3. https://doi.org/10.32614/CRAN.package.bamm
+- Peres-Neto, P. R., Olden, J. D., & Jackson, D. A. (2001). Environmentally constrained null models: site suitability as occupancy criterion. *Oikos*, 93(1), 110-120. https://doi.org/10.1034/j.1600-0706.2001.930112.x
+- Stone, L., & Roberts, A. (1990). The checkerboard score and species distributions. *Oecologia*, 85(1), 74-79. https://doi.org/10.1007/bf00317345
+- Strona, G., Nappo, D., Boccacci, F., Fattorini, S., & San-Miguel-Ayanz, J. (2014). A fast and unbiased procedure to randomize ecological binary matrices with fixed row and column totals. *Nature Communications*, 5(1), 4114. https://doi.org/10.1038/ncomms5114

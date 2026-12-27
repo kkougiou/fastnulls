@@ -1,0 +1,20 @@
+bibentry(
+  bibtype = "Manual",
+  header  = "To cite fastnulls in publications, please use:",
+  title   = "fastnulls: Fast C++17 Model-Agnostic Spatial and Community Null Models",
+  author  = person("Konstantinos", "Kougioumoutzis", email = "kkougiou@aua.gr",
+                   comment = c(ORCID = "0000-0002-6938-3025")),
+  year    = "2026",
+  note    = paste("R package version", meta$Version),
+  url     = "https://github.com/kkougiou/fastnulls",
+  footer  = paste(
+    "Please cite the methods used in your analysis.",
+    "Moran spectral randomisation follows Wagner & Dray (2015).",
+    "Neutral-landscape references include Beale et al. (2008), Fourcade et al. (2018),",
+    "Wood & Chan (1994), Dietrich & Newsam (1997), and Higham (2002).",
+    "Fauxcurrence follows Osborne et al. (2022). For community randomisation, see Gotelli (2000),",
+    "Strona et al. (2014), and nullcat (Kling, 2025, CRAN). For co-occurrence, see Stone & Roberts (1990),",
+    "Peres-Neto et al. (2001), and Di Cola et al. (2017). For presence\u2013absence matrix dispersion",
+    "and diversity fields, see Arita et al. (2008, 2012) and bamm (Osorio-Olvera & Sober\u00f3n, 2022)."
+  )
+)

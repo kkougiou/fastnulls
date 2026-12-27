@@ -1,0 +1,14 @@
+cff-version: 1.2.0
+message: "If you use this software in your research, please cite it as below."
+title: "fastnulls: Fast C++17 Model-Agnostic Spatial and Community Null Models"
+version: 1.2.0
+license: GPL-3.0-only
+repository-code: https://github.com/kkougiou/fastnulls
+url: https://kkougiou.github.io/fastnulls
+authors:
+  - family-names: Kougioumoutzis
+    given-names: Konstantinos
+    email: kkougiou@aua.gr
+    orcid: https://orcid.org/0000-0002-6938-3025
+
+date-released: 2026-12-27

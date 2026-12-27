@@ -1,0 +1,397 @@
+---
+title: "Get started with fastnulls"
+output: rmarkdown::html_vignette
+vignette: >
+  %\VignetteIndexEntry{Get started with fastnulls}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+  collapse = TRUE,
+  comment = "#>",
+  message = FALSE,
+  warning = FALSE,
+  fig.align = "center",
+  dpi = 320
+)
+local({
+  default_source <- knitr::knit_hooks$get("source")
+  knitr::knit_hooks$set(source = function(x, options) {
+    out <- default_source(x, options)
+    if (isTRUE(options$fold)) {
+      lbl <- if (is.character(options$fold_label) &&
+                 nzchar(options$fold_label)) {
+        options$fold_label
+      } else {
+        "Show plotting code"
+      }
+      paste0(
+        "\n<details class=\"code-fold\"><summary>", lbl,
+        "</summary>\n\n", out, "\n\n</details>\n"
+      )
+    } else {
+      out
+    }
+  })
+})
+```
+
+## Where and why you need `fastnulls`
+
+In biogeography, species distribution modelling, and community ecology, observations are rarely independent. Neighbouring grid cells share similar climates, species records cluster along accessible valleys, and sites differ strongly in species richness and species range sizes. If you test an ecological pattern by shuffling points or cells completely at random, you erase that natural background structure and inflate false positives. Remarkably, spatially autocorrelated predictors with zero biological meaning (even variables extracted from classical paintings) can still yield high AUC and TSS scores (Fourcade et al., 2018; see also Beale et al., 2008).
+
+`fastnulls` delivers compiled C++17 / OpenMP null-model engines for **two core ecological domains** (standalone with `terra`, `sf`, or plain matrices, and integrated directly into `fastesm` and `fastbiodiv`):
+
+1. **Spatial, SDM/ESM, and macroecological null testing:**
+   - `null_distance_matched()` simulates null occurrences inside an accessible area M by approximately minimising binned pairwise-distance divergence (Osborne et al., 2022, `fauxcurrence`).
+   - `null_msr()` and `null_msr_test()` generate Moran spectral surrogates preserving spatial autocorrelation and run REML-deflated map correlation tests (Wagner & Dray, 2015).
+   - `null_landscape()` simulates neutral Gaussian random fields, fractal surfaces, and variogram-matched rasters (Sciaini et al., 2018, `NLMR`) to benchmark SDM overfitting against biologically irrelevant smooth predictors (Beale et al., 2008; Fourcade et al., 2018).
+2. **Community assembly, co-occurrence, endemism, and PAM null testing:**
+   - `null_randomize()` and `null_community_test()` implement all nine Gotelli (2000) binary models (`sim1` through `sim9` / Curveball), local `spatial_swap`, bit-packed disk streaming, fixed-marginal continuous/categorical swaps (`binned_curveball`, `categorical_curveball`, `categorical_swap`; Kling, 2025, `nullcat`), and an ESM-verse quantile-stratum permutation (`strata_shuffle`).
+   - `null_cooccurrence()` and `null_pam()` test checkerboard segregation and Arita range-diversity dispersion fields with automatic invariance checks.
+
+## 1. Preserve spatial smoothness with Moran Spectral Randomisation
+
+`null_msr()` (Wagner & Dray, 2015) creates replicate raster surfaces that preserve the observed value spread and spatial smoothness while relocating warm and cool zones to new random positions. On a complete rectangular 16 x 16 km grid without `NA` cells, `engine = "dct_spectral"` runs a fast 2D discrete cosine transform; on irregular coastlines or islands with `NA` sea cells, select `engine = "lanczos_mem"` or `"exact_mem"`.
+
+```{r step-1}
+library(fastnulls)
+library(terra)
+
+grid <- rast(
+  nrow = 16, ncol = 16,
+  xmin = 0, xmax = 16000, ymin = 0, ymax = 16000,
+  crs = "EPSG:3035"
+)
+cells <- xyFromCell(grid, seq_len(ncell(grid)))
+wave_vals <- sin(cells[, 1] / 3000) + cos(cells[, 2] / 4000)
+surface <- setValues(grid, wave_vals)
+names(surface) <- "climate_wave"
+
+spatial <- null_msr(
+  surface,
+  n_rep = 4L,
+  engine = "dct_spectral",
+  seed = 21L,
+  n_threads = 1L
+)
+```
+
+```{r spatial-slots, echo = FALSE}
+sp_meta <- attr(spatial, "esmverse_meta")
+sp_slots <- data.frame(
+  `Slot / Call` = c(
+    "`spatial$replicates`", "`spatial$rasters`",
+    "`spatial$diagnostics`", "`attr(spatial, 'esmverse_meta')`"
+  ),
+  `Type & size` = c(
+    sprintf("list (%d matrices, each %d x 1)",
+            length(spatial$replicates), nrow(spatial$replicates[[1]])),
+    sprintf("list (%d SpatRaster replicates)", length(spatial$rasters)),
+    sprintf("list (obs Moran I = %.3f; null mean = %.3f)",
+            spatial$diagnostics$obs_moran,
+            spatial$diagnostics$null_moran_mean),
+    sprintf("list (engine = '%s', seed = %d)",
+            sp_meta$engine_used, sp_meta$seed)
+  ),
+  `Description` = c(
+    "Matrix form of each surrogate surface over valid (non-NA) cells.",
+    "Ready-to-plot SpatRaster copies sharing the exact CRS and geometry.",
+    "Observed versus mean surrogate Moran's I spatial autocorrelation.",
+    "Recorded workflow metadata listing engine, seed, and thread count."
+  ),
+  check.names = FALSE
+)
+knitr::kable(
+  sp_slots,
+  caption = "Contents of the null_msr object returned by null_msr()."
+)
+```
+
+```{r step-1-tbl, echo = FALSE}
+msr_tbl <- data.frame(
+  Engine = sp_meta$engine_used,
+  Replicates = length(spatial$replicates),
+  `Observed mean` = mean(values(surface)[, 1]),
+  `Replicate 1 mean` = mean(spatial$replicates[[1]]),
+  `Observed Moran I` = unname(spatial$diagnostics$obs_moran),
+  `Mean null Moran I` = unname(spatial$diagnostics$null_moran_mean),
+  check.names = FALSE
+)
+knitr::kable(
+  msr_tbl,
+  digits = 3,
+  caption = "Observed versus surrogate mean and Moran's I across four DCT spectral replicates."
+)
+```
+
+Visualising the same surface on a finer 64 x 64 grid shows immediately how each surrogate preserves patch smoothness while shifting high and low regions independently of the observed pattern.
+
+```{r msr-maps, eval = requireNamespace("ggplot2", quietly = TRUE), fold = TRUE, fold_label = "Show MSR map code", fig.width = 8.0, fig.height = 3.2, fig.cap = "Observed synthetic climate wave and three Moran spectral null replicates sharing one glare-free diverging colour scale.", fig.alt = "Four side-by-side 64 by 64 grid panels showing the observed smooth synthetic climate wave alongside three Moran spectral randomisation replicates that retain patch smoothness while relocating warm crimson and cool blue zones randomly."}
+library(ggplot2)
+
+fine_grid <- rast(
+  nrow = 64, ncol = 64,
+  xmin = 0, xmax = 16000, ymin = 0, ymax = 16000,
+  crs = "EPSG:3035"
+)
+fine_xy <- xyFromCell(fine_grid, seq_len(ncell(fine_grid)))
+fine_vals <- sin(fine_xy[, 1] / 3000) + cos(fine_xy[, 2] / 4000)
+fine_surf <- setValues(fine_grid, fine_vals)
+fine_null <- null_msr(
+  fine_surf, n_rep = 3L, engine = "dct_spectral",
+  seed = 21L, n_threads = 1L
+)
+
+panels <- data.frame(
+  fine_xy,
+  value = c(values(fine_surf)[, 1], unlist(fine_null$replicates)),
+  panel = factor(
+    rep(
+      c("Observed", "Replicate 1", "Replicate 2", "Replicate 3"),
+      each = ncell(fine_grid)
+    ),
+    levels = c("Observed", "Replicate 1", "Replicate 2", "Replicate 3")
+  )
+)
+
+div_pal <- c("#2166AC", "#5A9AC6", "#DDD9CE", "#E07A5F", "#9E1B32")
+lim <- max(abs(panels$value))
+
+ggplot(panels, aes(x, y, fill = value)) +
+  geom_raster() +
+  facet_wrap(~panel, nrow = 1) +
+  scale_fill_gradientn(
+    colours = div_pal, limits = c(-lim, lim),
+    guide = guide_colorbar(
+      title.position = "top", title.hjust = 0.5,
+      barheight = grid::unit(3.8, "mm"),
+      frame.colour = "#2B3A42", frame.linewidth = 0.4,
+      ticks.colour = "#2B3A42",
+      theme = theme(
+        legend.key.width = grid::unit(1, "null"),
+        legend.margin = margin(0, 0, 0, 0)
+      )
+    )
+  ) +
+  coord_equal(expand = FALSE) +
+  labs(fill = "Standardised surface value") +
+  theme_void(base_size = 11.8) +
+  theme(
+    plot.background = element_rect(fill = "#FFFFFF", colour = NA),
+    panel.background = element_rect(fill = "#FFFFFF", colour = NA),
+    legend.position = "bottom",
+    legend.justification = "center",
+    legend.title = element_text(hjust = 0.5, face = "bold"),
+    strip.text = element_text(hjust = 0, face = "bold",
+                              margin = margin(b = 4)),
+    panel.border = element_rect(
+      fill = NA, colour = "#3A4A5A", linewidth = 0.35
+    ),
+    plot.margin = margin(6, 10, 8, 10)
+  )
+```
+
+## 2. Generate neutral environmental landscapes (`null_landscape()`)
+
+To benchmark whether an SDM outperforms meaningless smooth predictors (including the classic demonstration that predictors derived from classical paintings yield high AUC/TSS scores; Fourcade et al., 2018; see also Beale et al., 2008; Sciaini et al., 2018, `NLMR`), `null_landscape()` generates circulant-embedding Gaussian random fields (`type = "grf"`), fractal Brownian motion (`"fbm"`), directional gradients (`"gradient"`), Voronoi mosaics (`"mosaic"`), or Cressie WLS variogram-matched copies (`"variogram_match"`). On a projected raster (`EPSG:3035`), `range = 4000` specifies a 4 km spatial correlation length.
+
+```{r step-2}
+template <- setValues(grid, 1)
+landscapes <- null_landscape(
+  template,
+  type = "grf",
+  range = 4000,
+  sill = 1,
+  nugget = 0.1,
+  n_rep = 3L,
+  seed = 22L,
+  n_threads = 1L
+)
+```
+
+```{r step-2-tbl, echo = FALSE}
+nl_tbl <- data.frame(
+  Replicate = seq_along(landscapes$rasters),
+  `Min value` = vapply(
+    landscapes$rasters, function(r) min(values(r), na.rm = TRUE), numeric(1)
+  ),
+  `Mean value` = vapply(
+    landscapes$rasters, function(r) mean(values(r), na.rm = TRUE), numeric(1)
+  ),
+  `Max value` = vapply(
+    landscapes$rasters, function(r) max(values(r), na.rm = TRUE), numeric(1)
+  ),
+  `Exact PSD` = rep(isTRUE(landscapes$spectral_admissibility$exact_psd), 3L),
+  check.names = FALSE
+)
+knitr::kable(
+  nl_tbl,
+  digits = 3,
+  caption = "Summary statistics and circulant-embedding PSD check across three simulated GRF landscapes."
+)
+```
+
+## 3. Randomise binary community matrices (`sim1` through `sim9`)
+
+For presence-absence community matrices (rows = sites, columns = species), `fastnulls` implements all nine classic binary null models of **Gotelli (2000, Table 2)**, named `sim1` through `sim9`. Every model is defined simply by whether **site richness (row totals)** and **species incidence (column totals)** are left *equiprobable* (free), *proportional* to observed totals, or strictly *fixed*:
+
+| Site richness (rows) \ Species incidence (columns) | Equiprobable (free) | Proportional | Fixed |
+| :--- | :--- | :--- | :--- |
+| **Equiprobable (free)** | `sim1` | `sim7` | `sim2` |
+| **Proportional** | `sim6` | `sim8` | `sim4` |
+| **Fixed** | `sim3` | `sim5` | `sim9` (`"curveball"`) |
+
+Pick the cell matching your biological question:
+
+- Choose **`sim9`** (fixed-fixed Curveball; Strona et al., 2014) for **species co-occurrence**, **nestedness**, or **phylogenetic endemism (`CANAPE`)**, because it preserves both species-rich vs species-poor sites and rare vs widespread species while shuffling which species co-occur.
+- Choose **`sim1`** or **`sim2`** (free row totals) whenever your statistic measures **site richness itself**; fixing row sums would lock observed richness identically across every null draw.
+
+```{r step-3}
+set.seed(24)
+community <- matrix(
+  rbinom(48, 1L, 0.45),
+  nrow = 8L,
+  dimnames = list(paste0("site", 1:8), paste0("sp", 1:6))
+)
+draws <- null_randomize(
+  community,
+  method = "sim9",
+  n_rep = 9L,
+  burnin_trades = 40L,
+  thin_trades = 10L,
+  seed = 25L,
+  n_threads = 1L
+)
+stopifnot(identical(rowSums(draws$matrices[[1]]), rowSums(community)))
+stopifnot(identical(colSums(draws$matrices[[1]]), colSums(community)))
+```
+
+```{r step-3-tbl, echo = FALSE}
+sim9_tbl <- data.frame(
+  Site = rownames(community),
+  `Observed richness` = rowSums(community),
+  `sim9 Draw 1 richness` = rowSums(draws$matrices[[1]]),
+  `Cells changed` = rowSums(community != draws$matrices[[1]]),
+  check.names = FALSE
+)
+knitr::kable(
+  sim9_tbl,
+  row.names = FALSE,
+  caption = "Exact preservation of site richness under fixed-fixed sim9 (Curveball) while shuffling species assignments."
+)
+```
+
+## 4. Test a custom community statistic (`null_community_test()`)
+
+Pass any R function taking a Sites x Species matrix to `null_community_test()`. Here we test site richness (`fun = rowSums`) against `method = "sim1"` across 19 null draws so row totals can vary freely.
+
+```{r step-4}
+test <- null_community_test(
+  community,
+  fun = rowSums,
+  method = "sim1",
+  n_rep = 19L,
+  seed = 26L,
+  n_threads = 1L
+)
+```
+
+```{r step-4-tbl, echo = FALSE}
+knitr::kable(
+  test$summary[, c("statistic", "observed", "null_mean", "null_sd", "SES", "p_value")],
+  digits = 3,
+  row.names = FALSE,
+  caption = "Observed site richness compared against 19 sim1 randomisations."
+)
+```
+
+```{r test-plot, eval = requireNamespace("ggplot2", quietly = TRUE), fold = TRUE, fold_label = "Show richness test chart code", fig.width = 6.8, fig.height = 4.2, fig.cap = "Simulated sim1 null richness draws (teal points), central 95% intervals (bands), and observed site richness (crimson diamonds) across eight sites.", fig.alt = "Horizontal dot-range plot across eight sites showing teal sim1 null richness draws, shaded 95 percent intervals, and observed crimson diamonds falling inside every null band."}
+draws_long <- utils::stack(test$null_dist)
+ranges <- stats::aggregate(
+  values ~ ind, data = draws_long,
+  FUN = stats::quantile, probs = c(0.025, 0.975), type = 1
+)
+ranges <- data.frame(
+  ind = ranges$ind,
+  low = ranges$values[, 1],
+  high = ranges$values[, 2]
+)
+obs_df <- data.frame(
+  ind = names(test$observed),
+  values = as.numeric(test$observed)
+)
+site_levels <- rev(names(test$observed))
+zebra <- data.frame(
+  y_idx = seq_along(site_levels),
+  shade = seq_along(site_levels) %% 2L == 1L
+)
+zebra <- zebra[zebra$shade, ]
+
+ggplot(draws_long, aes(values, ind)) +
+  geom_rect(
+    data = zebra,
+    aes(xmin = -Inf, xmax = Inf, ymin = y_idx - 0.48, ymax = y_idx + 0.48),
+    inherit.aes = FALSE, fill = "#F6F5F0"
+  ) +
+  geom_segment(
+    data = ranges,
+    aes(x = low, xend = high, y = ind, yend = ind),
+    inherit.aes = FALSE, colour = "#1D5B53",
+    linewidth = 3.2, alpha = 0.30
+  ) +
+  geom_point(
+    position = position_jitter(width = 0, height = 0.16, seed = 27),
+    shape = 21, fill = "#4A7D82", colour = "white",
+    size = 1.9, stroke = 0.25, alpha = 0.78
+  ) +
+  geom_point(
+    data = obs_df, shape = 23, size = 3.8,
+    fill = "#9E1B32", colour = "white", stroke = 0.7
+  ) +
+  scale_y_discrete(limits = site_levels) +
+  labs(x = "Site species richness", y = NULL) +
+  theme_minimal(base_size = 12.2) +
+  theme(
+    plot.background = element_rect(fill = "#FFFFFF", colour = NA),
+    panel.background = element_rect(fill = "#FFFFFF", colour = NA),
+    panel.grid.minor = element_blank(),
+    panel.grid.major.y = element_blank()
+  )
+```
+
+Every observed diamond sits inside its `sim1` 95% null interval, matching the non-significant *p*-values expected for a uniformly simulated binomial community.
+
+## Practical rules of thumb
+
+- **Match the MSR engine to your raster mask:** use `engine = "dct_spectral"` on complete rectangular grids without `NA` cells, and `engine = "lanczos_mem"` or `"exact_mem"` on islands and masked coastlines.
+- **Supply GRF correlation ranges in CRS units:** projected grids (`EPSG:3035`, `EPSG:2100`) measure distances in metres (`range = 4000` equals 4 km).
+- **Match `sim1`–`sim9` to the tested statistic:** use `sim9` (fixed-fixed Curveball) for co-occurrence and endemism, and free-row models (`sim1`, `sim2`) whenever testing site richness directly.
+
+## Next steps: Crete Virtual Flora guides
+
+**Crete elevation data**
+
+produced using Copernicus WorldDEM™-90 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved.
+
+The organisations in charge of the Copernicus programme by law or by delegation do not incur any liability for any use of the Copernicus WorldDEM™-90.
+
+GPL-3 covers the package code. The Copernicus licence governs the elevation data and their derivatives. If you grant others the right to distribute the original or modified data or communicate them to the public, you must bind them to Article 6(a)–(d), including the applicable source and liability notices and the prohibition on implying official endorsement.
+
+Two precomputed deep-dive articles expand both spatial and community null workflows on the synthetic Crete Virtual Flora (`EPSG:2100`, 250 m topography derived from Copernicus WorldDEM™-90):
+
+1. [Spatial null models for SDMs, ESMs, and map correlations](https://kkougiou.github.io/fastnulls/articles/01-spatial-sdm-nulls.html)
+2. [Community, co-occurrence, PAM, and spectral null models](https://kkougiou.github.io/fastnulls/articles/02-community-and-spectral-nulls.html)
+
+## References
+
+- Beale, C. M., Lennon, J. J., & Gimona, A. (2008). Opening the climate envelope reveals no macroscale associations with climate in European birds. *Proceedings of the National Academy of Sciences*, 105(39), 14908-14912. https://doi.org/10.1073/pnas.0803506105
+- Fourcade, Y., Besnard, A. G., & Secondi, J. (2018). Paintings predict the distribution of species, or the challenge of selecting environmental predictors and evaluation statistics. *Global Ecology and Biogeography*, 27(2), 245-256. https://doi.org/10.1111/geb.12684
+- Gotelli, N. J. (2000). Null model analysis of species co-occurrence patterns. *Ecology*, 81(9), 2606-2621. https://doi.org/10.1890/0012-9658%282000%29081%5B2606:nmaosc%5D2.0.co;2
+- Kling, M. (2025). *nullcat: Null Models for Categorical and Continuous Community Matrices*. R package version 0.1.0. https://doi.org/10.32614/CRAN.package.nullcat
+- Osborne, O. G., Fell, H. G., Atkins, H., van Tol, J., Phillips, D., Herrera-Alsina, L., Mynard, P., Bocedi, G., Gubry-Rangin, C., Lancaster, L. T., Creer, S., Nangoy, M., Fahri, F., Lupiyaningdyah, P., Sudiana, I. M., Juliandi, B., Travis, J. M. J., Papadopulos, A. S. T., & Algar, A. C. (2022). Fauxcurrence: simulating multi-species occurrences for null models in species distribution modelling and biogeography. *Ecography*, 2022(7), e05880. https://doi.org/10.1111/ecog.05880
+- Sciaini, M., Fritsch, M., Scherer, C., & Simpkins, C. E. (2018). NLMR and landscapetools: An integrated environment for simulating and modifying neutral landscape models in R. *Methods in Ecology and Evolution*, 9(11), 2240-2248. https://doi.org/10.1111/2041-210X.13076
+- Strona, G., Nappo, D., Boccacci, F., Fattorini, S., & San-Miguel-Ayanz, J. (2014). A fast and unbiased procedure to randomize ecological binary matrices with fixed row and column totals. *Nature Communications*, 5(1), 4114. https://doi.org/10.1038/ncomms5114
+- Wagner, H. H., & Dray, S. (2015). Generating spatially constrained null models for irregularly spaced data using Moran spectral randomization methods. *Methods in Ecology and Evolution*, 6(10), 1169-1178. https://doi.org/10.1111/2041-210X.12407

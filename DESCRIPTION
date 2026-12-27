@@ -1,0 +1,55 @@
+Package: fastnulls
+Title: Fast C++17 Model-Agnostic Spatial and Community Null Models
+Version: 1.2.0
+Authors@R:
+    person("Konstantinos", "Kougioumoutzis",
+           email = "kkougiou@aua.gr",
+           role = c("aut", "cre"),
+           comment = c(ORCID = "0000-0002-6938-3025"))
+URL: https://github.com/kkougiou/fastnulls,
+    https://kkougiou.github.io/fastnulls
+BugReports: https://github.com/kkougiou/fastnulls/issues
+Depends:
+    R (>= 4.4.0)
+SystemRequirements: C++17
+Description: Compiled C++17 and OpenMP model-agnostic spatial, environmental,
+    and community null-model engines for 'terra' and 'sf' workflows. Provides
+    three-regime Moran Spectral Randomization (exact deflated LAPACK MEMs,
+    matrix-free Thick-Restart Block Lanczos with archipelago within-component
+    allocation and orthogonal Householder residual rotation, and 2D DCT/FFT
+    spectral grids), feasible circulant-embedding Gaussian random fields and
+    Cressie WLS variogram-matched neutral landscapes, distance-matched
+    'fauxcurrence' null occurrences inside accessible area M, unified binary
+    ('SIM1'-'SIM9'/Curveball) and quantitative/categorical ('nullcat')
+    community matrix randomization, environmentally constrained and
+    fixed-marginal species co-occurrence testing, and presence-absence matrix
+    (PAM) dispersion and diversity field nulls.
+License: GPL-3
+Copyright: file inst/COPYRIGHTS
+Encoding: UTF-8
+Roxygen: list(markdown = TRUE)
+LinkingTo: Rcpp
+Imports:
+    Rcpp (>= 1.0.0),
+    terra (>= 1.7-23),
+    stats,
+    tools,
+    utils
+Suggests:
+    ggplot2 (>= 3.4.0),
+    nullcat,
+    testthat (>= 3.0.0),
+    knitr,
+    rmarkdown
+Additional_repositories: https://kkougiou.r-universe.dev
+Enhances:
+    fastbiodiv (>= 2.3.0),
+    fastesm (>= 2.4.0),
+    fastrelief (>= 2.2.0)
+VignetteBuilder: knitr
+Config/Needs/website: kkougiou/esmversetemplate, esmverse, fastrelief, fastesm,
+    ranger, ggplot2, patchwork, ragg, svglite, quarto, knitr
+Config/testthat/edition: 3
+NeedsCompilation: yes
+Config/roxygen2/version: 8.1.1
+RoxygenNote: 7.3.3

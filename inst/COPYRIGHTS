@@ -1,0 +1,53 @@
+Third-Party Notices and Attributions (`fastnulls`)
+
+1. Embedded Webfonts (`man/figures/fastnulls_architecture.svg`)
+   `man/figures/fastnulls_architecture.svg` is a website/README documentation
+   diagram excluded from the CRAN source tarball via `.Rbuildignore`. It embeds
+   subsetted WOFF2 (`font/woff2`) webfont data for consistent cross-platform
+   rendering of the workflow schematic:
+
+   a) TeX Gyre Pagella (Version 2.501; embedded as `FnullsSerif`,
+      Regular/Bold/Italic)
+      Copyright 2006-2018 for TeX Gyre extensions by B. Jackowski, J. M. Nowacki,
+      et al. (on behalf of TeX Users Groups / GUST). Vietnamese characters were
+      added by Han The Thanh.
+      Licensed under the GUST Font License 1.0 (GFL):
+      https://www.gust.org.pl/fonts/licenses/GUST-FONT-LICENSE.txt
+
+   b) Inconsolata (Version 3.001; embedded as `FnullsMono`, Regular)
+      Copyright 2006 The Inconsolata Project Authors
+      (https://github.com/cyrealtype/Inconsolata).
+      Licensed under the SIL Open Font License 1.1 (OFL-1.1; no Reserved Font
+      Name declared in the embedded font name record):
+      https://openfontlicense.org/
+
+2. Colour Schemes and Palettes (Vignette & Website Articles)
+   a) Original ESM-verse Spectral and Diverging Ramps (`vignettes/fastnulls.Rmd`
+      and calls to `fastrelief::biodiv_palette("spectral_diverging")` in website
+      articles):
+      Authored directly for the ESM-verse under GNU GPL v3.0 only
+      (`GPL-3.0-only`). Contains no ColorBrewer tables.
+
+   b) Adapted `MetBrewer::Hokusai1` Sequential Ramp (Website Article 1):
+      Voluntary credit to Mills, B. R. (2022), `MetBrewer` (R package version
+      0.2.0, CC0; https://doi.org/10.32614/CRAN.package.MetBrewer). Neutral
+      landscape figures reverse the seven `Hokusai1` stops and insert one manual
+      teal stop (`#4A7D82`) before CIE Lab interpolation.
+
+3. Example Topography Data (Website Articles)
+   The Crete examples use modified 250 m relief from `esmverse::crete_load_env()`.
+
+produced using Copernicus WorldDEM™-90 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved.
+
+The organisations in charge of the Copernicus programme by law or by delegation do not incur any liability for any use of the Copernicus WorldDEM™-90.
+
+GPL-3 covers the package code. The Copernicus licence governs the elevation data and their derivatives. If you grant others the right to distribute the original or modified data or communicate them to the public, you must bind them to Article 6(a)–(d), including the applicable source and liability notices and the prohibition on implying official endorsement.
+
+Copernicus WorldDEM™-90 licence, Article 6(b), 6(c) and 6(e), page 20
+https://dataspace.copernicus.eu/sites/default/files/media/files/2025-06/copernicus_contributing_mission_data_access_v2_cop_dem_licenses.pdf#page=20
+
+   Rendered website figures show
+   derived cartographic illustrations only; no raw DEM is redistributed in
+   `fastnulls`. All species occurrences, target-group surveys, community
+   probabilities, and climate rasters used in examples and website articles are
+   simulated teaching fixtures.

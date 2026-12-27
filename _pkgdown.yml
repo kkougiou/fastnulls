@@ -1,0 +1,66 @@
+url: https://kkougiou.github.io/fastnulls/
+
+code:
+  width: 72
+
+template:
+  package: esmversetemplate
+  bootstrap: 5
+  light-switch: true
+  math-rendering: katex
+  opengraph:
+    image:
+      src: man/figures/logo.png
+      alt: fastnulls
+
+navbar:
+  components:
+    articles:
+      text: Articles
+      menu:
+        - text: "1. Spatial null models for SDMs, ESMs, and map correlations"
+          href: articles/01-spatial-sdm-nulls.html
+        - text: "2. Community, co-occurrence, PAM, and spectral null models"
+          href: articles/02-community-and-spectral-nulls.html
+
+articles:
+  - title: Get started
+    navbar: ~
+    contents:
+      - fastnulls
+  - title: Crete Virtual Flora workflows
+    desc: Precomputed spatial, SDM/ESM, community, and macroecological null-model guides on the synthetic Crete Virtual Flora (EPSG:2100).
+    contents:
+      - articles/01-spatial-sdm-nulls
+      - articles/02-community-and-spectral-nulls
+
+reference:
+  - title: Spatial & Environmental Null Models
+    desc: Distance-matched occurrences, Moran spectral randomisation, REML-deflated map correlation tests, and neutral landscapes.
+    contents:
+      - null_distance_matched
+      - null_msr
+      - null_msr_test
+      - null_landscape
+  - title: Community, Co-occurrence & PAM Null Models
+    desc: Binary sim1-sim9, Curveball, continuous/categorical matrix randomisation, co-occurrence, dispersion fields, and S3 plot diagnostics.
+    contents:
+      - null_randomize
+      - null_community_test
+      - null_cooccurrence
+      - null_pam
+      - fastnulls_plots
+  - title: Bit-Packed Storage & Runtime
+    desc: Read disk-backed packed binary community replicates and query compiled OpenMP support.
+    contents:
+      - null_read_bitmat
+      - fastnulls_has_openmp
+
+home:
+  links:
+    - text: R-universe
+      href: https://kkougiou.r-universe.dev
+    - text: GitHub releases and Zenodo archive links
+      href: https://github.com/kkougiou/fastnulls/releases
+    - text: Full benchmark tables
+      href: BENCHMARKS.html
