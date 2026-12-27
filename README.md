@@ -1,6 +1,8 @@
 # fastnulls <img src="man/figures/logo.png" align="right" height="138" alt="fastnulls hex logo" />
 
-**Website:** [kkougiou.github.io/fastnulls](https://kkougiou.github.io/fastnulls/) · [Get started](https://kkougiou.github.io/fastnulls/articles/fastnulls.html) · [Reference](https://kkougiou.github.io/fastnulls/reference/index.html) · [Benchmarks](https://kkougiou.github.io/fastnulls/BENCHMARKS.html) · [ESM-verse Hub](https://kkougiou.github.io/esmverse/)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25688047.svg)](https://doi.org/10.5281/zenodo.25688047)
+
+**Website:** [kkougiou.github.io/fastnulls](https://kkougiou.github.io/fastnulls/) · [Get started](https://kkougiou.github.io/fastnulls/articles/fastnulls.html) · [Reference](https://kkougiou.github.io/fastnulls/reference/index.html) · [ESM-verse Hub](https://kkougiou.github.io/esmverse/)
 
 `fastnulls` provides deterministic, thread-invariant C++17 / OpenMP null-model engines for species distribution modelling (SDM / ESM) and community ecology. It runs standalone on plain matrices, `terra::SpatRaster`, and `sf` objects, and also supplies the shared null-model kernels used by `fastesm` and `fastbiodiv`.
 
@@ -75,18 +77,18 @@ co <- null_cooccurrence(
 co$summary[, c("metric", "observed", "SES", "p_two_sided")]
 ```
 
-## Ecosystem & Benchmarks
+## Ecosystem & Interoperability
 
 `fastnulls` builds upon methods established across `adespatial`, `vegan`, `nullcat`, `fauxcurrence`, `NLMR`, `ENMeval`, `SDMPlay`, `bamm`, `canaper`, `SESraster`, and `phylospatial`, and is designed to interoperate smoothly with them and with `terra`, `sf`, `ecospat`, `biomod2`, and `flexsdm`. Use those established packages directly whenever their broader interfaces or specialised workflows already fit your study.
 
-Reproducible calibration, determinism, runtime, and cross-package comparisons are documented in [BENCHMARKS.md](BENCHMARKS.md). Pass any `fastnulls` object to `esmverse::esmverse_cite()` to retrieve verified primary references and software citations.
+Pass any `fastnulls` object to `esmverse::esmverse_cite()` to retrieve verified primary references and software citations.
 
 ## Documentation
 
 - [Package website](https://kkougiou.github.io/fastnulls/) · [Get started](https://kkougiou.github.io/fastnulls/articles/fastnulls.html)
 - [1. Spatial null models for SDMs, ESMs, and map correlations](https://kkougiou.github.io/fastnulls/articles/01-spatial-sdm-nulls.html)
 - [2. Community, co-occurrence, PAM, and spectral null models](https://kkougiou.github.io/fastnulls/articles/02-community-and-spectral-nulls.html)
-- [Function Reference](https://kkougiou.github.io/fastnulls/reference/index.html) · [Changelog](https://kkougiou.github.io/fastnulls/news/index.html) · [Benchmarks](https://kkougiou.github.io/fastnulls/BENCHMARKS.html)
+- [Function Reference](https://kkougiou.github.io/fastnulls/reference/index.html) · [Changelog](https://kkougiou.github.io/fastnulls/news/index.html)
 
 ## Data Attribution & Licence
 

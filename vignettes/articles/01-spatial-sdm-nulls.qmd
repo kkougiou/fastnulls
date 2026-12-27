@@ -470,7 +470,7 @@ ggplot(dist_df, aes(km, colour = set)) +
 <div class="esm-callout esm-callout-warning" data-callout-kind="warning">
 <div class="esm-callout-title">Type-I error calibration depends on matching the survey mechanism and mask geometry</div>
 
-Each [simulation arm](../BENCHMARKS.html) comprised 200 datasets with 99 null draws per dataset. Add-one probabilities have at most 100 levels. The continuous uniform reference of a Kolmogorov–Smirnov test cannot establish calibration on this grid. We report rejection rates at `alpha = 0.05` with 95% binomial intervals.
+Each simulation arm comprised 200 datasets with 99 null draws per dataset. Add-one probabilities have at most 100 levels. The continuous uniform reference of a Kolmogorov–Smirnov test cannot establish calibration on this grid. We report rejection rates at `alpha = 0.05` with 95% binomial intervals.
 
 - On the regular grid under `bias_only_H0`, the rejection rate was 100% (98.2% to 100.0%) with `random` and 0.035 [0.014, 0.071] with `bias_matched`. Under `spatial_shift` on that grid, `torus` gave 17.5% (12.5% to 23.5%).
 - On the irregular island under `spatial_shift`, the rate for `shift_rotate` was 0.045 [0.021, 0.084]. The intervals for this arm and the regular-grid `bias_matched` arm are compatible with 0.05.
